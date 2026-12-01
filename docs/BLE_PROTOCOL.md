@@ -79,11 +79,11 @@ SDK의 Kotlin API 이름/시그니처는 다루지 않으며, 오직 **서비스
 | 17 | effectIndex | u8 | 순수 dedup/시퀀스 번호(0~255, 순환). 메시지 종류 판별에는 관여하지 않음 (v2.0: u16, offset 18-19) |
 | 18-19 | duration | u16 LE | 이펙트 지속 시간. 1=10ms (최대 65,535 ≈ 655초). `0`=다음 명령이 올 때까지 유지 (v2.1 재추가) |
 
-**duration (v2.1)**: 이펙트 시작 후 `duration × 10ms`가 지나면 응원봉이 LED를 끈다. `0`이면 타이머 없이 다음 명령까지 유지(v2.0 동작). 새 Effect/GroupSetup/게임 명령이 도착하면 이전 타이머는 취소되고 새 명령의 duration으로 다시 시작된다. 타임라인처럼 프레임을 연속 전송할 때는 프레임 간격보다 짧은 duration이 프레임 사이에 LED를 끄므로 `0`을 권장한다 (SDK 타임라인 재생은 프레임과 재전송 프레임의 duration을 항상 0으로 고정한다 — `Device.sendEffect`는 값을 그대로 보낸다).
+**duration (v2.1)**: 이펙트 시작 후 `duration × 10ms`가 지나면 응원봉이 LED를 끈다. `0`이면 타이머 없이 다음 명령까지 유지(v2.0 동작). 새 Effect/GroupSetup/게임 명령이 도착하면 이전 타이머는 취소되고 새 명령의 duration으로 다시 시작된다. 타임라인처럼 프레임을 연속 전송할 때는 프레임 간격보다 짧은 duration이 프레임 사이에 LED를 끄므로 `0`을 권장한다 (SDK는 타임라인 재생과 `Device.sendEffect` 모두 duration을 앱이 넣은 값 그대로 보낸다 — 다음 프레임까지 이어질 프레임에는 앱이 0을 넣는다).
 
 **duration 사용 규칙 (v2.2 명시)**: 0이 아닌 duration은 **10 이상(100ms 이상) 권장** — 중계기 모드에서 같은 Effect가 burst로 여러 번(약 60ms 폭) 도착해 사본마다 타이머가 재시작되므로 1~9는 만료 시점이 부정확하다(펌웨어는 값을 보정하지 않는다). duration은 **그룹 대상(groupMask≠0) Effect에도 동일하게 적용**된다. 공연 제어 PAUSE(§2.7)는 이 타이머를 멈추고 RESUME은 처음부터 다시 센다.
 
-**동일 프레임 재전송 주의 (effectIndex)**: 중계기(FF02 수신 시), BLE 모드 Master 응원봉, 슬레이브 응원봉은 직전에 받은 20바이트와 완전히 같은 프레임을 중복으로 보고 무시한다. 같은 이펙트를 다시 보낼 때는 **effectIndex를 바꿔서** 보낸다 — duration이 만료되어 꺼진 뒤 다시 켜는 경우도, 그룹 대상 Effect(groupMask≠0)도 같다(effectIndex가 바뀌면 같은 내용이라도 새 명령으로 처리). 중계기 모드의 사본 4개는 같은 effectIndex이므로 한 번만 처리된다. **`Device.sendEffect`는 effectIndex를 자동 증가시키지 않는다 — 앱이 관리한다**(타임라인 재생만 SDK가 자체 관리).
+**동일 프레임 재전송 주의 (effectIndex)**: 중계기(FF02 수신 시), BLE 모드 Master 응원봉, 슬레이브 응원봉은 직전에 받은 20바이트와 완전히 같은 프레임을 중복으로 보고 무시한다. 같은 이펙트를 다시 보낼 때는 **effectIndex를 바꿔서** 보낸다 — duration이 만료되어 꺼진 뒤 다시 켜는 경우도, 그룹 대상 Effect(groupMask≠0)도 같다(effectIndex가 바뀌면 같은 내용이라도 새 명령으로 처리). 중계기 모드의 사본 4개는 같은 effectIndex이므로 한 번만 처리된다. **`Device.sendEffect`는 effectIndex를 자동 증가시키지 않는다 — 앱이 관리한다**(타임라인 재생도 마찬가지로 프레임의 effectIndex·duration을 그대로 보낸다 — 앱이 프레임마다 정한다).
 
 **broadcasting 삭제 (v2.1)**: 페이로드에서 broadcasting 필드가 삭제되어 항상 브로드캐스트로 동작한다. BLE 모드에서 전파를 끄려면 FF09(§2.6)에 `0`을 쓴다.
 

@@ -119,14 +119,14 @@ data class Device(val mac: String, val name: String? = null, val rssi: Int? = nu
 | `playTimeline(frames: List<Pair<Long, ByteArray>>): Boolean` | 타임라인 시작. `updatePlaybackPosition()`을 안 부르면 로드 시점부터 자체 시계로 free-run. |
 | `updatePlaybackPosition(currentPositionMs: Long): Boolean` | 외부 음악 재생 위치와 동기화 (권장 100ms 주기 호출). 뒤로 1초 이상/앞으로 10초 이상 점프 시 자동 seek 감지. |
 | `pauseTimeline(): Boolean` | 전송 일시정지. 이 순간의 재생 위치를 고정 — 일시정지 중에는 벽시계 시간이 얼마나 지나든 내부 보간 위치가 더 이상 흐르지 않음(과거 "내부 시계는 계속 흐름" 동작은 버그로 확인되어 수정됨). **v2.2**: Control `PAUSE`(groupMask=0, 도달 가능한 모든 응원봉)도 함께 전송해 응원봉이 현재 색에서 얼어붙음. |
-| `resumeTimeline(): Boolean` | 재개 (effectIndex 자동 증가로 기기 재동기화). 고정해뒀던 위치에서 정확히 이어서 재개 — 일시정지 동안 지난 시간만큼 위치가 튀거나 프레임이 유실되지 않음. 일시정지 중 `sendEffect()`가 호출되어 기기 LED 상태가 어긋나 있었다면, 다음 타임라인 프레임 시점까지 기다리지 않고 현재 프레임을 즉시 재전송해 상태를 맞춤. 이미 전송 활성 상태면 no-op. **v2.2**: 재전송할 프레임이 없어도 Control `RESUME`(groupMask=0)을 **항상 먼저** 전송 — 응원봉은 마지막 효과를 *처음부터* 재시작하므로 타임라인 위치와 위상이 다를 수 있고, 일시정지 중이 아니면(예: 일시정지 중 `sendEffect`로 이미 해제됨) 응원봉이 RESUME을 무시함. 프레임 재전송은 RESUME 다음에 수행. RESUME은 **1회만** 전송(ACK/자동 재전송 없음) — 놓친 응원봉이 있으면 앱이 `resumeShow()`로 재전송(멱등). |
+| `resumeTimeline(): Boolean` | 재개. 고정해뒀던 위치에서 정확히 이어서 재개 — 일시정지 동안 지난 시간만큼 위치가 튀거나 프레임이 유실되지 않음. 일시정지 중 `sendEffect()`가 호출되어 기기 LED 상태가 어긋나 있었다면, 다음 타임라인 프레임 시점까지 기다리지 않고 현재 프레임을 즉시 재전송해 상태를 맞춤. 이미 전송 활성 상태면 no-op. **v2.2**: 재전송할 프레임이 없어도 Control `RESUME`(groupMask=0)을 **항상 먼저** 전송 — 응원봉은 마지막 효과를 *처음부터* 재시작하므로 타임라인 위치와 위상이 다를 수 있고, 일시정지 중이 아니면(예: 일시정지 중 `sendEffect`로 이미 해제됨) 응원봉이 RESUME을 무시함. 프레임 재전송은 RESUME 다음에 수행. RESUME은 **1회만** 전송(ACK/자동 재전송 없음) — 놓친 응원봉이 있으면 앱이 `resumeShow()`로 재전송(멱등). |
 | `stopTimeline(): Boolean` | 타임라인 중단 + 데이터 클리어. 재개하려면 `playTimeline()` 재호출 |
 | `isTimelinePlaying(): Boolean` | 로드됨 + 전송 활성 상태인지 조회 |
 | `isTimelineLoaded(): Boolean` | 전송 활성/비활성과 무관하게 타임라인 데이터 적재 여부만 조회. `isTimelinePlaying()`과 달리 일시정지 중에도 `true` — `sendEffect()` 호출 후 `resumeTimeline()`을 불러야 하는 상태인지 판별할 때 사용. |
 
 특징: 10ms tick 디스패치 · **최신 프레임 우선** · 세션마다 effectIndex 찍음(기기 dedup) · pause/resume 지원.
 
-**최신 프레임 우선 전송**: 타임라인 프레임은 duration=0(다음 프레임까지 유지)이라 LED 상태는 항상 가장 최신 프레임이 결정한다. 그래서 한 틱에 여러 프레임이 도래하면 가장 최신 것만 보내고, 이전 쓰기가 끝나지 않았거나 `setCommandIntervalMs` 간격이 아직 지나지 않아 큐에서 기다리는 프레임은 새 프레임으로 치환된다(`CommandQueueStats.replaced`에 집계). 음악 대비 지연은 설정한 간격 1회 이내로 유지되며(간격 0이면 직전 쓰기 시간만큼), 대신 간격보다 짧은 중간 프레임은 건너뛸 수 있다. 이전에는 모든 프레임을 큐에 쌓아 최대 `큐 크기 × 간격`(기본 400ms)만큼 밀린 뒤 오래된 프레임이 오버플로로 버려졌다.
+**최신 프레임 우선 전송**: LED 상태는 항상 가장 최신 프레임이 결정한다(프레임의 effectIndex·duration은 앱이 넣은 값 그대로 보낸다). 그래서 한 틱에 여러 프레임이 도래하면 가장 최신 것만 보내고, 이전 쓰기가 끝나지 않았거나 `setCommandIntervalMs` 간격이 아직 지나지 않아 큐에서 기다리는 프레임은 새 프레임으로 치환된다(`CommandQueueStats.replaced`에 집계). 음악 대비 지연은 설정한 간격 1회 이내로 유지되며(간격 0이면 직전 쓰기 시간만큼), 대신 간격보다 짧은 중간 프레임은 건너뛸 수 있다. 이전에는 모든 프레임을 큐에 쌓아 최대 `큐 크기 × 간격`(기본 400ms)만큼 밀린 뒤 오래된 프레임이 오버플로로 버려졌다.
 
 > `playEffects`/`stopEffects`와 `playTimeline`/`stopTimeline`은 서로 다른 내부 재생 잡(playJob/monitorJob)이라 서로를 취소하지 않는다 — 동시에 호출하면 두 메커니즘이 FF02에 동시에 쓸 수 있으므로 앱에서 하나만 쓰거나 명시적으로 순서를 맞춰야 한다. 단, `sendEffect()`(그룹 컨트롤 포함)는 예외적으로 둘 다 선점한다 — 진행 중인 `playEffects`는 취소하고, 진행 중인 `playTimeline`은 데이터를 보존한 채 일시정지한다(§2.2 참고).
 
