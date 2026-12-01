@@ -17,7 +17,7 @@ import kotlinx.coroutines.sync.withLock
  * - 타임라인 기반 이펙트 재생 (나노초 정확도)
  * - 음악 재생 위치 동기화
  * - Effect 전송 ON/OFF 제어
- * - effectIndex 자동 관리 (사용자 투명)
+ * - effectIndex 자동 관리 (사용자 투명): 타임라인 프레임을 보낼 때마다 바뀐다
  * - Seek 자동 감지
  */
 internal class LedControlManager(
@@ -66,6 +66,8 @@ internal class LedControlManager(
     // =========== Effect 전송 제어 ===========
     @Volatile private var isEffectTransmissionEnabled: Boolean = true
     @Volatile private var currentEffectIndex: Int = 1
+    /** 전송에 실패해 재시도 중인 타임라인 프레임 위치(-1 = 없음). 재시도에는 같은 effectIndex 를 쓴다. */
+    private var pendingFrameIndex: Int = -1
 
     // sendEffectPayload()가 타임라인을 일시정지시키는 동안 기기 LED 상태가 타임라인과
     // 어긋났음을 표시한다. resumeTimeline()이 이 플래그를 보고 재개 시 현재 프레임을
@@ -386,6 +388,12 @@ internal class LedControlManager(
         if (newestDue < firstDue) return delayUntilNextFrame(currentPositionMs)
 
         val (timestamp, frame) = timeline[newestDue]
+        // 응원봉은 직전과 20바이트가 같은 프레임을 무시한다. 같은 이펙트가 연달아 놓여도(같은 프리셋을 매 박자에 배치 등)
+        // 다시 시작되도록 새 프레임을 보낼 때마다 effectIndex 를 바꾼다. 전송이 실패해 재시도할 때는 그대로 쓴다.
+        if (newestDue != pendingFrameIndex) {
+            currentEffectIndex = nextEffectIndex(currentEffectIndex)
+            pendingFrameIndex = newestDue
+        }
         try {
             val ok = sendTimelineFrame(
                 serviceUuid = UuidConstants.LCS_SERVICE,
@@ -402,6 +410,7 @@ internal class LedControlManager(
             return RETRY_INTERVAL_MS
         }
         lastSentIndex = newestDue
+        pendingFrameIndex = -1
 
         val skipped = newestDue - firstDue
         if (skipped > 0) {
@@ -513,6 +522,7 @@ internal class LedControlManager(
 
         timeline = emptyList()
         lastSentIndex = -1
+        pendingFrameIndex = -1
         anchorPositionMs = 0
         anchorSystemMs = SystemClock.elapsedRealtime()
         lastProcessedPositionMs = -1
