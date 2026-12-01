@@ -267,7 +267,8 @@ data class Device(
      * `duration x 10 ms` (use 10 or more; 1..9 expire imprecisely, and the firmware does not
      * correct them), and it applies to group-targeted effects too. A Control `PAUSE` (see
      * [sendControl]) stops that timer and `RESUME` restarts it from the full duration. Timeline
-     * playback, in contrast, always forces `duration = 0` on its frames.
+     * playback ([playTimeline]) also sends each frame's duration as given (only the resync of the
+     * current frame on resume clears it to 0), so put 0 in frames that should last until the next one.
      *
      * If the wand is frozen by a Control `PAUSE`, a new effect sent here releases the pause and
      * plays immediately (last command wins).
