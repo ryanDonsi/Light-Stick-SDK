@@ -503,7 +503,7 @@ internal class LedControlManager(
         val ok = sendTimelineFrame(
             serviceUuid = UuidConstants.LCS_SERVICE,
             charUuid = UuidConstants.LCS_PAYLOAD,
-            data = insertEffectIndex(frame, currentEffectIndex, clearDuration = true)
+            data = insertEffectIndex(frame, currentEffectIndex)
         )
         if (!ok) {
             Log.w("[LedControlManager] Failed to resync current frame at index $idx")
@@ -570,23 +570,18 @@ internal class LedControlManager(
     /**
      * 타임라인 프레임의 세션 필드를 설정합니다 (protocol v2.1):
      * - byte[17] effectIndex (u8)
-     * - byte[18-19] duration (u16 LE): 앱이 넣은 값을 그대로 보낸다. 0 이면 다음 프레임/명령까지 유지,
-     *   0 이 아니면 그 시간(×10ms) 뒤 LED 가 꺼진다 (앱이 일부러 짧게 지정한 이펙트 길이).
-     *   다음 프레임까지 이어져야 하는 이펙트는 앱이 0 을 넣는다. v2.0 으로 저장된 EFX(18-19 에 순번)는
-     *   앱이 읽을 때 정리해야 한다.
-     * - [clearDuration] 이면 duration 을 0 으로 지운다: 이펙트 도중에 같은 프레임을 다시 보내는 재동기화용
-     *   (처음부터 다시 세면 원래보다 늦게 꺼지므로, 다음 프레임까지 유지시킨다).
+     * - byte[18-19] duration (u16 LE) = 0 → 다음 프레임/명령까지 유지.
+     *   프레임 간격보다 짧은 duration은 프레임 사이에 LED를 꺼버리므로 0으로 고정한다.
+     *   (v2.0으로 저장된 EFX의 18-19 값이 duration으로 오해석되는 것도 방지)
      */
-    private fun insertEffectIndex(frame: ByteArray, effectIndex: Int, clearDuration: Boolean = false): ByteArray {
+    private fun insertEffectIndex(frame: ByteArray, effectIndex: Int): ByteArray {
         require(frame.size == 20) { "Frame must be 20 bytes" }
         require(effectIndex in 0..EFFECT_INDEX_MAX) { "effectIndex must be 0-255" }
 
         return frame.copyOf().apply {
             this[EFFECT_INDEX_BYTE_POSITION] = effectIndex.toByte()
-            if (clearDuration) {
-                this[DURATION_BYTE_POSITION] = 0
-                this[DURATION_BYTE_POSITION + 1] = 0
-            }
+            this[DURATION_BYTE_POSITION] = 0
+            this[DURATION_BYTE_POSITION + 1] = 0
         }
     }
 
