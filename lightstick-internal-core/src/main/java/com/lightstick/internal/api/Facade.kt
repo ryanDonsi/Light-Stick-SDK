@@ -566,12 +566,13 @@ object Facade {
             val error = IllegalStateException("Connection to $mac cancelled by disconnect()")
             pending.waiters.forEach { (_, fail) -> runCatching { fail(error) } }
         }
-        removeSession(mac)
-
+        // Disconnected 를 먼저 알린다: removeSession 이 기기 이름/DIS 를 지운 뒤에 알리면 이름 필터에 걸려
+        // observeConnectionStates 에 끊김이 나타나지 않는다(기기가 목록에서 그냥 사라짐). 원격 끊김과 같은 순서.
         deviceStateManager.updateConnectionState(
             mac,
             InternalConnectionState.Disconnected(InternalDisconnectReason.USER_REQUESTED)
         )
+        removeSession(mac)
     }
 
     @MainThread
