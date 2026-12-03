@@ -325,8 +325,19 @@ object Facade {
 
     @MainThread
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    fun connect(mac: String, onConnected: () -> Unit, onFailed: (Throwable) -> Unit) {
-        connectInternal(mac, onConnected, onFailed, skipNameFilter = false)
+    /**
+     * @param nameHint Name the app already knows for [mac] (e.g. saved with an auto-connect entry).
+     *        Used for the name filter only when neither this session's scan nor the system BT
+     *        cache has a name — so connecting by MAC right after app start (no scan yet, unbonded
+     *        wand, cache cleared by a reboot) is not rejected as "Device not allowed by filter: null".
+     */
+    fun connect(
+        mac: String,
+        onConnected: () -> Unit,
+        onFailed: (Throwable) -> Unit,
+        nameHint: String? = null
+    ) {
+        connectInternal(mac, onConnected, onFailed, skipNameFilter = false, nameHint = nameHint)
     }
 
     // skipNameFilter: restoreSystemConnectedDevices 복원 경로에서 사용.
@@ -336,7 +347,8 @@ object Facade {
         mac: String,
         onConnected: () -> Unit,
         onFailed: (Throwable) -> Unit,
-        skipNameFilter: Boolean
+        skipNameFilter: Boolean,
+        nameHint: String? = null
     ) {
         requireInit()
 
@@ -373,6 +385,10 @@ object Facade {
             if (!cachedName.isNullOrBlank()) {
                 lastSeenName[mac] = cachedName
                 deviceStateManager.updateDeviceName(mac, cachedName)
+            } else if (!nameHint.isNullOrBlank() && nameHint != "Unknown") {
+                // 스캔도 BT 캐시도 이름을 모르면 앱이 알려 준 이름(자동 연결 저장값 등)을 쓴다.
+                lastSeenName[mac] = nameHint
+                deviceStateManager.updateDeviceName(mac, nameHint)
             }
         }
 

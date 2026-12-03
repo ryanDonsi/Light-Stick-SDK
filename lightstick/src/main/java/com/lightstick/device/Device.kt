@@ -113,7 +113,10 @@ data class Device(
                     }
                 }
             },
-            onFailed = MainThreadCallbacks.wrap(onFailed)
+            onFailed = MainThreadCallbacks.wrap(onFailed),
+            // Connecting by MAC without a scan (e.g. auto-connect at app start): let the SDK's
+            // name filter use this Device's name when the scan/BT cache has none (since 2.200.3).
+            nameHint = name
         )
     }
 
