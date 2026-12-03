@@ -1,4 +1,4 @@
-# Light-Stick SDK API 레퍼런스 (v2.200.1)
+# Light-Stick SDK API 레퍼런스 (v2.200.2)
 
 `com.lightstick` 패키지(모듈: `lightstick`, `lightstick-internal-core`, 배포 아티팩트: `lightstick-sdk`)가 제공하는
 **공개(public) Kotlin API**를 모두 정리한 문서. 순수 BLE 와이어 프로토콜은 [`BLE_PROTOCOL.md`](./BLE_PROTOCOL.md)를 참고.
@@ -203,7 +203,7 @@ companion 상수: `Device.GAME_OPTION_RANDOM_TEAM = 0xFF` (Mode3 랜덤 팀 배�
 
 | 메서드 | 설명 |
 |---|---|
-| `sendGroupSetting(groupId: Int): Boolean` | GroupSetup 비콘 방송(groupId: 1~20). 그룹 *컨트롤*은 `sendEffect`로 하며 별도 메서드 없음. |
+| `sendGroupSetting(groupId: Int): Boolean` | GroupSetup 비콘 방송(groupId: 1~20). 호출 1회당 같은 프레임을 150ms 간격으로 3회 보낸다(손실 대비, 2.200.2~). 새 호출은 이전 호출의 남은 재전송을 취소한다. 응원봉 ACK가 없으므로 그 이상의 주기 재전송은 없고, 앱은 그룹을 탭할 때마다 다시 호출한다. 그룹 *컨트롤*은 `sendEffect`로 하며 별도 메서드 없음. |
 
 ### 2.10 코루틴(suspend) API — `com.lightstick.device` 확장 함수 (@since 2.200.0)
 
@@ -558,4 +558,4 @@ data class OtaResult(val ok: Boolean, val message: String? = null)  // OtaManage
 
 ## 9. 버전
 
-`lightstick` / `lightstick-internal-core` / `lightstick-sdk` 세 모듈 모두 `group="com.lightstick"`, `version="2.200.1"`으로 통일 배포.
+`lightstick` / `lightstick-internal-core` / `lightstick-sdk` 세 모듈 모두 `group="com.lightstick"`, `version="2.200.2"`으로 통일 배포.

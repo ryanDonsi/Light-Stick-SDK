@@ -188,6 +188,7 @@ object Facade {
         fun cleanup() {
             runCatching { ota?.abort() }
             runCatching { game.unsubscribeResults() }
+            runCatching { group.close() }
             runCatching { led.close() }
             runCatching { gatt.close() }
         }

@@ -1072,6 +1072,13 @@ data class Device(
      * pressing the lightstick's button locks it to this group. There is no explicit "stop"
      * message — call this again with the next [groupId] when the organizer moves on.
      *
+     * **Delivery (since 2.200.2):** each call writes the same frame 3 times, 150ms apart (the
+     * first immediately), because GroupSetup is a no-response broadcast with no ACK from the
+     * wands and a single frame can be lost. Calling this again — with the same or another
+     * [groupId] — cancels the previous call's remaining repeats. There is no periodic resend
+     * beyond that burst: call this every time the organizer taps a group (including the
+     * group that is already selected) so a missed assignment can be recovered by tapping again.
+     *
      * @param groupId Group to advertise (1..20 — see [GroupPalette] for the palette's current
      *        range).
      * @return `true` if the payload was enqueued to the BLE write queue; `false` if the
