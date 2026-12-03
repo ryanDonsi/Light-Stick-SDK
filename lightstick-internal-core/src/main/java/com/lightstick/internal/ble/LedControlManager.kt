@@ -17,7 +17,7 @@ import kotlinx.coroutines.sync.withLock
  * - 타임라인 기반 이펙트 재생 (나노초 정확도)
  * - 음악 재생 위치 동기화
  * - Effect 전송 ON/OFF 제어
- * - effectIndex 자동 관리 (사용자 투명)
+ * - 프레임의 effectIndex / duration 은 앱이 넣은 값을 그대로 보낸다 (bypass, 앱이 관리)
  * - Seek 자동 감지
  */
 internal class LedControlManager(
@@ -34,12 +34,10 @@ internal class LedControlManager(
         private const val MSG_TYPE_BYTE_POSITION = 0
         const val MSG_TYPE_EFFECT = 0
 
-        // LSEffectPayload byte[17] (protocol v2.1, u8): effectIndex — pure dedup/sequence
-        // number, uninvolved in message-type discrimination (that is msgType at byte[0]).
-        // byte[18-19] (u16 LE) is duration; timeline frames always use 0 (hold until next frame).
-        private const val EFFECT_INDEX_BYTE_POSITION = 17
-        private const val DURATION_BYTE_POSITION = 18
-        private const val EFFECT_INDEX_MAX = 0xFF
+        // LSEffectPayload byte[17] effectIndex (u8) and byte[18-19] duration (u16 LE) are sent
+        // exactly as the app put them, for timeline frames as well as single effects. The app
+        // chooses effectIndex (change it between identical consecutive frames: the wand drops a
+        // frame identical to the previous one) and duration (0 = hold until the next frame).
         // 전송 실패(GATT 미준비) 시 재시도 간격
         private const val RETRY_INTERVAL_MS = 10L
         // 다음 프레임까지 대기할 최대 시간. 위치 보고가 끊겨도 이 간격으로는 상태를 다시 본다.
@@ -65,7 +63,6 @@ internal class LedControlManager(
 
     // =========== Effect 전송 제어 ===========
     @Volatile private var isEffectTransmissionEnabled: Boolean = true
-    @Volatile private var currentEffectIndex: Int = 1
 
     // sendEffectPayload()가 타임라인을 일시정지시키는 동안 기기 LED 상태가 타임라인과
     // 어긋났음을 표시한다. resumeTimeline()이 이 플래그를 보고 재개 시 현재 프레임을
@@ -232,7 +229,8 @@ internal class LedControlManager(
      *
      * 시작과 동시에:
      * 1. 모든 프레임의 msgType을 MSG_TYPE_EFFECT(0)으로 설정 (그룹/게임 msgType과 충돌 방지)
-     * 2. effectIndex가 자동으로 증가 (새로운 재생 세션 시작)
+     * 2. effectIndex(byte[17]) / duration(byte[18-19]) 은 건드리지 않는다 — 앱이 정한 값을 그대로 보낸다.
+     *    연속된 같은 이펙트가 무시되지 않게 하려면 앱이 프레임마다 다른 effectIndex 를 넣어야 한다.
      *
      * @param frames 타임라인 엔트리 리스트 (timestampMs, 20B payload)
      */
@@ -257,10 +255,7 @@ internal class LedControlManager(
         isEffectTransmissionEnabled = true
         pendingResyncAfterManualEffect = false
 
-        // ✅ 새 타임라인 로드 시 effectIndex 자동 증가
-        currentEffectIndex = nextEffectIndex(currentEffectIndex)
-
-        Log.d { "[LedControlManager] Timeline loaded: ${timeline.size} frames, msgType=MSG_TYPE_EFFECT, effectIndex=$currentEffectIndex" }
+        Log.d { "[LedControlManager] Timeline loaded: ${timeline.size} frames, msgType=MSG_TYPE_EFFECT" }
 
         startMonitor()
         }
@@ -390,7 +385,7 @@ internal class LedControlManager(
             val ok = sendTimelineFrame(
                 serviceUuid = UuidConstants.LCS_SERVICE,
                 charUuid = UuidConstants.LCS_PAYLOAD,
-                data = insertEffectIndex(frame, currentEffectIndex)
+                data = frame
             )
             if (!ok) {
                 // GATT 미준비: 인덱스를 전진시키지 않아 다음 틱에 다시 시도한다.
@@ -405,9 +400,9 @@ internal class LedControlManager(
 
         val skipped = newestDue - firstDue
         if (skipped > 0) {
-            Log.d { "[LedControlManager] Sent frame ${newestDue + 1} at ${currentPositionMs}ms, skipped $skipped superseded frame(s) (effectIndex=$currentEffectIndex)" }
+            Log.d { "[LedControlManager] Sent frame ${newestDue + 1} at ${currentPositionMs}ms, skipped $skipped superseded frame(s)" }
         } else {
-            Log.d { "[LedControlManager] Sent frame ${newestDue + 1} at ${currentPositionMs}ms (effectIndex=$currentEffectIndex)" }
+            Log.d { "[LedControlManager] Sent frame ${newestDue + 1} at ${currentPositionMs}ms" }
         }
         return delayUntilNextFrame(currentPositionMs)
     }
@@ -440,7 +435,6 @@ internal class LedControlManager(
     /**
      * 이펙트 전송을 재개합니다 (playTimeline()으로 시작한 타임라인 전용).
      *
-     * 내부적으로 effectIndex가 자동으로 증가하여 디바이스 재동기화가 처리됩니다.
      * 보간 기준 시각을 지금 이 순간으로 다시 맞춰서, 일시정지 동안 흐른 벽시계 시간이
      * 재생 위치에 합산되지 않도록 한다 — [pauseTimeline]/[sendEffectPayload]가 고정해둔
      * 위치에서 정확히 이어서 재개된다.
@@ -461,7 +455,6 @@ internal class LedControlManager(
 
         if (timeline.isEmpty()) return
         anchorSystemMs = SystemClock.elapsedRealtime()
-        currentEffectIndex = nextEffectIndex(currentEffectIndex)
         isEffectTransmissionEnabled = true
 
         if (pendingResyncAfterManualEffect) {
@@ -494,7 +487,7 @@ internal class LedControlManager(
         val ok = sendTimelineFrame(
             serviceUuid = UuidConstants.LCS_SERVICE,
             charUuid = UuidConstants.LCS_PAYLOAD,
-            data = insertEffectIndex(frame, currentEffectIndex)
+            data = frame
         )
         if (!ok) {
             Log.w("[LedControlManager] Failed to resync current frame at index $idx")
@@ -551,27 +544,6 @@ internal class LedControlManager(
 
         return frame.copyOf().apply {
             this[MSG_TYPE_BYTE_POSITION] = msgType.toByte()
-        }
-    }
-
-    /** effectIndex는 u8(1..255)로 순환한다 (0은 "미설정"과 구분하기 위해 건너뜀). */
-    private fun nextEffectIndex(current: Int): Int = (current % EFFECT_INDEX_MAX) + 1
-
-    /**
-     * 타임라인 프레임의 세션 필드를 설정합니다 (protocol v2.1):
-     * - byte[17] effectIndex (u8)
-     * - byte[18-19] duration (u16 LE) = 0 → 다음 프레임/명령까지 유지.
-     *   프레임 간격보다 짧은 duration은 프레임 사이에 LED를 꺼버리므로 0으로 고정한다.
-     *   (v2.0으로 저장된 EFX의 18-19 값이 duration으로 오해석되는 것도 방지)
-     */
-    private fun insertEffectIndex(frame: ByteArray, effectIndex: Int): ByteArray {
-        require(frame.size == 20) { "Frame must be 20 bytes" }
-        require(effectIndex in 0..EFFECT_INDEX_MAX) { "effectIndex must be 0-255" }
-
-        return frame.copyOf().apply {
-            this[EFFECT_INDEX_BYTE_POSITION] = effectIndex.toByte()
-            this[DURATION_BYTE_POSITION] = 0
-            this[DURATION_BYTE_POSITION + 1] = 0
         }
     }
 
