@@ -543,6 +543,7 @@ device.playTimeline(efx.body.toFrames())
 | `startOta(device: Device, firmwareBytes: ByteArray, preferredMtu: Int = 247, startOpcodes: ByteArray? = null, onProgress: (OtaProgress) -> Unit = {}, onResult: (OtaResult) -> Unit = {})` | OTA 시작(`OtaType.AUTO`). 연결 안 돼있으면 즉시 `onResult(false, ...)` |
 | `startOta(device, firmwareBytes, otaType: OtaType, preferredMtu, startOpcodes, onProgress, onResult)` | 방식 지정 (@since 2.300.0) |
 | `detectOtaType(device): OtaType?` | 연결된 기기의 GATT 서비스로 판별: Telink OTA 서비스 → `TELINK`, SMP 서비스 → `NORDIC_SMP`, 없으면 `null` (@since 2.300.0) |
+| `readImageVersion(firmwareBytes): FirmwareVersion?` | 중계기·리피터 이미지(MCUboot 헤더)의 버전, MCUboot 이미지가 아니면(예: 응원봉 Telink 파일) `null`. 파일 이름·기기와 대조하는 데 쓴다. mcumgr-ble 불필요 (@since 2.300.0) |
 | `isSmpLibraryAvailable(): Boolean` | 앱에 `mcumgr-ble`이 들어 있는지 (@since 2.300.0) |
 | `isSmpUpdateInProgress(device): Boolean` | 중계기·리피터 SMP 업데이트 진행 중 여부(이 동안 SDK는 그 기기와 연결돼 있지 않음) (@since 2.300.0) |
 | `abortOta(device: Device)` | 중단 (세션 없어도 안전) |

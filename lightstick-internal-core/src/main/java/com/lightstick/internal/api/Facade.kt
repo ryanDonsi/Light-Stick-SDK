@@ -1110,6 +1110,10 @@ object Facade {
         }
     }
 
+    /** (major, minor, revision) from an MCUboot image header, or null if not an MCUboot image. */
+    fun readSmpImageVersion(firmware: ByteArray): Triple<Int, Int, Int>? =
+        if (SmpImage.isMcuBootImage(firmware)) SmpImage.version(firmware).let { Triple(it.major, it.minor, it.revision) } else null
+
     /** True if the app ships `no.nordicsemi.android:mcumgr-ble` (needed for SMP updates). */
     fun isSmpOtaLibraryAvailable(): Boolean = isSmpLibraryAvailable()
 

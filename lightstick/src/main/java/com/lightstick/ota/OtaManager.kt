@@ -5,6 +5,7 @@ import androidx.annotation.MainThread
 import androidx.annotation.RequiresPermission
 import com.lightstick.MainThreadCallbacks
 import com.lightstick.device.Device
+import com.lightstick.device.FirmwareVersion
 import com.lightstick.internal.api.Facade
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -146,6 +147,16 @@ object OtaManager {
      */
     @JvmStatic
     fun detectOtaType(device: Device): OtaType? = OtaType.fromCode(Facade.detectOtaType(device.mac))
+
+    /**
+     * Version in the MCUboot header of a relay / repeater image (`zephyr.signed.bin`), e.g. 2.3.1,
+     * or `null` if [firmwareBytes] is not an MCUboot image (e.g. a Telink wand image). Lets the app
+     * check the file against its name / the device before starting. Does not need mcumgr-ble.
+     * @since 2.300.0
+     */
+    @JvmStatic
+    fun readImageVersion(firmwareBytes: ByteArray): FirmwareVersion? =
+        Facade.readSmpImageVersion(firmwareBytes)?.let { (major, minor, revision) -> FirmwareVersion(major, minor, revision) }
 
     /** True if the app ships `no.nordicsemi.android:mcumgr-ble` (needed for [OtaType.NORDIC_SMP]). @since 2.300.0 */
     @JvmStatic
