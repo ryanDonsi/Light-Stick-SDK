@@ -188,6 +188,7 @@ object Facade {
         fun cleanup() {
             runCatching { ota?.abort() }
             runCatching { game.unsubscribeResults() }
+            runCatching { group.close() }
             runCatching { led.close() }
             runCatching { gatt.close() }
         }
@@ -324,8 +325,19 @@ object Facade {
 
     @MainThread
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    fun connect(mac: String, onConnected: () -> Unit, onFailed: (Throwable) -> Unit) {
-        connectInternal(mac, onConnected, onFailed, skipNameFilter = false)
+    /**
+     * @param nameHint Name the app already knows for [mac] (e.g. saved with an auto-connect entry).
+     *        Used for the name filter only when neither this session's scan nor the system BT
+     *        cache has a name — so connecting by MAC right after app start (no scan yet, unbonded
+     *        wand, cache cleared by a reboot) is not rejected as "Device not allowed by filter: null".
+     */
+    fun connect(
+        mac: String,
+        onConnected: () -> Unit,
+        onFailed: (Throwable) -> Unit,
+        nameHint: String? = null
+    ) {
+        connectInternal(mac, onConnected, onFailed, skipNameFilter = false, nameHint = nameHint)
     }
 
     // skipNameFilter: restoreSystemConnectedDevices 복원 경로에서 사용.
@@ -335,7 +347,8 @@ object Facade {
         mac: String,
         onConnected: () -> Unit,
         onFailed: (Throwable) -> Unit,
-        skipNameFilter: Boolean
+        skipNameFilter: Boolean,
+        nameHint: String? = null
     ) {
         requireInit()
 
@@ -372,6 +385,10 @@ object Facade {
             if (!cachedName.isNullOrBlank()) {
                 lastSeenName[mac] = cachedName
                 deviceStateManager.updateDeviceName(mac, cachedName)
+            } else if (!nameHint.isNullOrBlank() && nameHint != "Unknown") {
+                // 스캔도 BT 캐시도 이름을 모르면 앱이 알려 준 이름(자동 연결 저장값 등)을 쓴다.
+                lastSeenName[mac] = nameHint
+                deviceStateManager.updateDeviceName(mac, nameHint)
             }
         }
 
@@ -549,12 +566,13 @@ object Facade {
             val error = IllegalStateException("Connection to $mac cancelled by disconnect()")
             pending.waiters.forEach { (_, fail) -> runCatching { fail(error) } }
         }
-        removeSession(mac)
-
+        // Disconnected 를 먼저 알린다: removeSession 이 기기 이름/DIS 를 지운 뒤에 알리면 이름 필터에 걸려
+        // observeConnectionStates 에 끊김이 나타나지 않는다(기기가 목록에서 그냥 사라짐). 원격 끊김과 같은 순서.
         deviceStateManager.updateConnectionState(
             mac,
             InternalConnectionState.Disconnected(InternalDisconnectReason.USER_REQUESTED)
         )
+        removeSession(mac)
     }
 
     @MainThread

@@ -113,7 +113,10 @@ data class Device(
                     }
                 }
             },
-            onFailed = MainThreadCallbacks.wrap(onFailed)
+            onFailed = MainThreadCallbacks.wrap(onFailed),
+            // Connecting by MAC without a scan (e.g. auto-connect at app start): let the SDK's
+            // name filter use this Device's name when the scan/BT cache has none (since 2.200.3).
+            nameHint = name
         )
     }
 
@@ -259,15 +262,15 @@ data class Device(
      * slave wands drop a frame whose 20 bytes are identical to the previous one, so to send the
      * same effect again — including re-lighting it after its `duration` expired — change
      * [LSEffectPayload.effectIndex] (0..255, wrapping) on every send. This SDK sends the payload
-     * exactly as given and does not auto-increment it (only timeline playback manages its own
-     * effectIndex). The same rule applies to group-targeted effects (`groupMask != 0`): with a
+     * exactly as given and does not auto-increment it — timeline playback ([playTimeline]) does
+     * not either: put a different effectIndex in consecutive identical frames. The same rule applies to group-targeted effects (`groupMask != 0`): with a
      * changed effectIndex the wand treats identical content as a new command.
      *
      * **duration** is also sent as given: a non-zero value turns the wand's LED off after
      * `duration x 10 ms` (use 10 or more; 1..9 expire imprecisely, and the firmware does not
      * correct them), and it applies to group-targeted effects too. A Control `PAUSE` (see
      * [sendControl]) stops that timer and `RESUME` restarts it from the full duration. Timeline
-     * playback, in contrast, always forces `duration = 0` on its frames.
+     * playback also sends each frame's duration as given (use 0 to hold until the next frame).
      *
      * If the wand is frozen by a Control `PAUSE`, a new effect sent here releases the pause and
      * plays immediately (last command wins).
@@ -361,7 +364,7 @@ data class Device(
      * The SDK automatically:
      * - Pins every frame's msgType to EFFECT, so a frame accidentally built as Game/Group
      *   never collides with those message types during playback
-     * - Increments effectIndex for new playback session
+     * - Sends each frame's effectIndex and duration exactly as given (the app manages them)
      * - Manages timeline state internally
      *
      * @param frames Timeline entries [(timestampMs, 20B payload), ...]
@@ -457,8 +460,7 @@ data class Device(
      * [pauseTimeline] — or after [sendEffect] paused it, in which case call this once more
      * to resume (see [sendEffect]'s doc). Idempotent: a no-op if transmission is already on.
      *
-     * The SDK automatically increments effectIndex for device resynchronization, and resumes
-     * exactly from the position [pauseTimeline] froze — no jump or skipped frames from time
+     * Resumes exactly from the position [pauseTimeline] froze — no jump or skipped frames from time
      * spent paused. If the LED was left showing a one-shot [sendEffect] payload from during
      * the pause, this also immediately resends the current timeline frame so the device
      * doesn't wait for the next frame boundary to show the right thing again.
@@ -1072,6 +1074,13 @@ data class Device(
      * Unassigned lightsticks blink [GroupPalette.colorFor] while this is being broadcast;
      * pressing the lightstick's button locks it to this group. There is no explicit "stop"
      * message — call this again with the next [groupId] when the organizer moves on.
+     *
+     * **Delivery (since 2.200.2):** each call writes the same frame 3 times, 150ms apart (the
+     * first immediately), because GroupSetup is a no-response broadcast with no ACK from the
+     * wands and a single frame can be lost. Calling this again — with the same or another
+     * [groupId] — cancels the previous call's remaining repeats. There is no periodic resend
+     * beyond that burst: call this every time the organizer taps a group (including the
+     * group that is already selected) so a missed assignment can be recovered by tapping again.
      *
      * @param groupId Group to advertise (1..20 — see [GroupPalette] for the palette's current
      *        range).
