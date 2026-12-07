@@ -90,6 +90,11 @@ internal object UuidConstants {
     /** OTA Data characteristic (write/notify as per protocol). */
     val OTA_DATA: UUID = UUID.fromString("1d14d6ee-fd63-4fa1-bfa4-8f47b42119f1")
 
+    // ===== SMP (MCUmgr, relay / repeater firmware update — protocol v2.3 §4.9) ==========
+    val SMP_SERVICE: UUID = UUID.fromString("8d53dc1d-1db7-4cd3-868b-8a527460aa84")
+
+    val SMP_CHAR: UUID = UUID.fromString("da2e7828-fbce-4e01-ae9e-261174997c48")
+
     // ===== Concert Library (Optional Custom, 0001fe02) =======================
     /** Concert Library Service (optional, for batch EFX sync). */
     val CONCERT_SERVICE: UUID = UUID.fromString("0001fe02-0000-1000-8000-00805f9800c4")

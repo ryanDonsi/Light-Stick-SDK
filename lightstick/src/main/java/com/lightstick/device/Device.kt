@@ -12,6 +12,7 @@ import com.lightstick.game.GameMode
 import com.lightstick.game.GameResult
 import com.lightstick.internal.api.Facade
 import com.lightstick.ota.OtaManager
+import com.lightstick.ota.OtaType
 import com.lightstick.types.Color
 import com.lightstick.types.Colors
 import com.lightstick.types.EffectType
@@ -873,9 +874,11 @@ data class Device(
     // ------------------------------------------------------------------------
 
     /**
-     * Starts OTA on THIS device with the provided firmware image.
+     * Starts OTA on THIS device with the provided firmware image. See
+     * [OtaManager.startOta] for the relay / repeater (SMP) flow — the SDK disconnects from this
+     * device during an SMP update.
      *
-     * @param firmware   Raw firmware bytes.
+     * @param firmware   Raw firmware bytes (wand: Telink .bin, relay/repeater: zephyr.signed.bin).
      * @param onProgress Optional progress callback (0..100).
      * @param onResult   Optional completion callback.
      * @return `true` if the OTA session was submitted; `false` otherwise.
@@ -886,12 +889,27 @@ data class Device(
         firmware: ByteArray,
         onProgress: ((Int) -> Unit)? = null,
         onResult: ((Result<Unit>) -> Unit)? = null
+    ): Boolean = startOta(firmware, OtaType.AUTO, onProgress, onResult)
+
+    /**
+     * [startOta] with an explicit [otaType] ([OtaType.AUTO] picks from the device's GATT
+     * services, which is what the overload without it does).
+     *
+     * @since 2.300.0
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun startOta(
+        firmware: ByteArray,
+        otaType: OtaType,
+        onProgress: ((Int) -> Unit)? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
     ): Boolean {
         return try {
             if (!isConnected()) return false
             OtaManager.startOta(
                 device = this,
                 firmwareBytes = firmware,
+                otaType = otaType,
                 onProgress = { p -> onProgress?.invoke(p.percent) },
                 onResult = { r ->
                     if (onResult == null) return@startOta
@@ -914,7 +932,8 @@ data class Device(
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun abortOta(): Boolean {
         return try {
-            if (!isConnected()) return false
+            // An SMP (relay/repeater) update runs while the SDK itself is disconnected.
+            if (!isConnected() && !OtaManager.isSmpUpdateInProgress(this)) return false
             OtaManager.abortOta(this)
             true
         } catch (_: Throwable) {

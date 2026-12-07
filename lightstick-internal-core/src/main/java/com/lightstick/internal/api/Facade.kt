@@ -12,6 +12,9 @@ import com.lightstick.internal.ble.queue.CommandInterval
 import com.lightstick.internal.ble.queue.CommandQueueSnapshot
 import com.lightstick.internal.ble.ota.OtaManager
 import com.lightstick.internal.ble.ota.OtaState
+import com.lightstick.internal.ble.ota.SmpImage
+import com.lightstick.internal.ble.ota.SmpOtaEngine
+import com.lightstick.internal.ble.ota.isSmpLibraryAvailable
 import com.lightstick.internal.ble.state.InternalConnectionState
 import com.lightstick.internal.ble.state.InternalDeviceInfo
 import com.lightstick.internal.ble.state.InternalDeviceState
@@ -26,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CompletableDeferred
@@ -213,6 +217,9 @@ object Facade {
 
     private val connecting = ConcurrentHashMap<String, PendingConnection>()
 
+    /** Relay/repeater SMP updates in progress. The SDK's own GATT session is closed meanwhile. */
+    private val smpUpdates = ConcurrentHashMap<String, SmpOtaEngine>()
+
     private fun requireSession(mac: String): Session =
         sessions[mac] ?: error("No active session for $mac")
 
@@ -351,6 +358,12 @@ object Facade {
         nameHint: String? = null
     ) {
         requireInit()
+
+        // An SMP update holds the device's only BLE connection (§4.9.3): refuse until it ends.
+        if (smpUpdates.containsKey(mac)) {
+            onFailed(IllegalStateException("Firmware update (SMP) in progress on $mac"))
+            return
+        }
 
         // A connection to this device is already in progress (connect / discovery / DIS read):
         // join it instead of opening a second GATT client to the same device.
@@ -1075,17 +1088,50 @@ object Facade {
     // OTA
     // ============================================================================================
 
+    /** OTA type codes shared with the public `OtaType` enum (by value, not ordinal). */
+    const val OTA_TYPE_AUTO = 0
+    const val OTA_TYPE_TELINK = 1
+    const val OTA_TYPE_SMP = 2
+
+    /** Delay between closing the SDK's GATT session and the SMP library connecting. */
+    private const val SMP_HANDOVER_DELAY_MS = 500L
+
+    /**
+     * OTA type of a connected device from its GATT services: [OTA_TYPE_TELINK] (wands, Telink
+     * OTA service), [OTA_TYPE_SMP] (relay / repeater, SMP service), or [OTA_TYPE_AUTO] (= unknown:
+     * not connected or neither service).
+     */
+    fun detectOtaType(mac: String): Int {
+        val g = sessions[mac]?.gatt ?: return OTA_TYPE_AUTO
+        return when {
+            g.hasService(UuidConstants.OTA_SERVICE) -> OTA_TYPE_TELINK
+            g.hasService(UuidConstants.SMP_SERVICE) -> OTA_TYPE_SMP
+            else -> OTA_TYPE_AUTO
+        }
+    }
+
+    /** True if the app ships `no.nordicsemi.android:mcumgr-ble` (needed for SMP updates). */
+    fun isSmpOtaLibraryAvailable(): Boolean = isSmpLibraryAvailable()
+
+    @MainThread
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun startOta(
         mac: String,
         firmware: ByteArray,
         preferredMtu: Int = 247,
         startOpcodes: ByteArray? = null,
+        otaType: Int = OTA_TYPE_AUTO,
         onProgress: (Int) -> Unit,
         onResult: (Result<Unit>) -> Unit
     ) {
         requireInit()
         if (!isConnected(mac)) error("Not connected: $mac")
+        val type = if (otaType == OTA_TYPE_AUTO) detectOtaType(mac) else otaType
+        when (type) {
+            OTA_TYPE_SMP -> { startSmpOta(mac, firmware, onProgress, onResult); return }
+            OTA_TYPE_TELINK -> Unit
+            else -> { onResult(Result.failure(IllegalStateException("No OTA service (Telink or SMP) on $mac"))); return }
+        }
         val s = requireSession(mac)
         val otaMgr = s.ota ?: OtaManager(s.gatt).also { mgr -> sessions[mac] = s.copy(ota = mgr) }
         otaMgr.start(
@@ -1099,15 +1145,58 @@ object Facade {
         )
     }
 
+    /**
+     * Relay / repeater update (v2.3 §4.9). Validates everything first, then closes the SDK's own
+     * GATT session (the device allows one connection) and lets [SmpOtaEngine] connect, upload in
+     * TEST_ONLY mode and verify the new image. [connect] is refused for [mac] until it finishes.
+     */
+    @MainThread
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private fun startSmpOta(
+        mac: String,
+        firmware: ByteArray,
+        onProgress: (Int) -> Unit,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val problem = when {
+            smpUpdates.containsKey(mac) -> "SMP update already in progress on $mac"
+            !isSmpLibraryAvailable() ->
+                "SMP update needs the Nordic library: add implementation(\"no.nordicsemi.android:mcumgr-ble:2.2.1\") to the app"
+            sessions[mac]?.gatt?.hasService(UuidConstants.SMP_SERVICE) != true -> "Device $mac has no SMP service"
+            !SmpImage.isMcuBootImage(firmware) -> "Not an MCUboot image (signed .bin expected)"
+            else -> null
+        }
+        if (problem != null) {
+            onResult(Result.failure(IllegalStateException(problem)))
+            return
+        }
+        val engine = SmpOtaEngine(appContext, mac)
+        smpUpdates[mac] = engine
+        Log.i("Facade", "SMP OTA $mac: closing SDK GATT session, image ${SmpImage.version(firmware)}")
+        disconnect(mac)
+        scope.launch {
+            delay(SMP_HANDOVER_DELAY_MS)
+            engine.start(firmware, onProgress) { result ->
+                smpUpdates.remove(mac, engine)
+                onResult(result)
+            }
+        }
+    }
+
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun abortOta(mac: String) {
         requireInit()
+        smpUpdates[mac]?.let { it.abort(); return }
         sessions[mac]?.ota?.abort()
     }
+
+    /** True while a relay / repeater SMP update runs on [mac] (the SDK is not connected meanwhile). */
+    fun isSmpOtaInProgress(mac: String): Boolean = smpUpdates.containsKey(mac)
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun otaState(mac: String): Flow<Int> {
         requireInit()
+        smpUpdates[mac]?.let { engine -> return engine.state.map { it.ordinal } }
         val s = requireSession(mac)
         val stateFlow: StateFlow<OtaState> =
             s.ota?.state ?: error("OTA Manager not initialized for $mac")

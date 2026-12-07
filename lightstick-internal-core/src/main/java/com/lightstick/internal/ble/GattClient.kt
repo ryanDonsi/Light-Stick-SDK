@@ -234,6 +234,12 @@ internal class GattClient(
     }
 
     /**
+     * Returns true if the connected device exposes [serviceUuid].
+     * Safe to call from any thread; returns false if not connected or services not discovered.
+     */
+    fun hasService(serviceUuid: java.util.UUID): Boolean = gatt?.getService(serviceUuid) != null
+
+    /**
      * Returns true if the connected device exposes [charUuid] under [serviceUuid].
      * Safe to call from any thread; returns false if not connected or services not discovered.
      */

@@ -53,6 +53,9 @@ dependencies {
     implementation(libs.androidx.annotation)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
+    // compileOnly: the app adds mcumgr-ble itself (it embeds the SDK as an .aar file, so no transitive
+    // dependencies). Without it, only the relay/repeater SMP OTA is unavailable.
+    compileOnly(libs.mcumgr.ble)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

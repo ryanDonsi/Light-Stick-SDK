@@ -177,8 +177,9 @@ data class Device(val mac: String, val name: String? = null, val rssi: Int? = nu
 
 | 메서드 | 설명 |
 |---|---|
-| `startOta(firmware: ByteArray, onProgress: ((Int) -> Unit)? = null, onResult: ((Result<Unit>) -> Unit)? = null): Boolean` | OTA 시작 (내부적으로 `com.lightstick.ota.OtaManager` 위임) |
-| `abortOta(): Boolean` | 진행 중인 OTA 중단 |
+| `startOta(firmware: ByteArray, onProgress: ((Int) -> Unit)? = null, onResult: ((Result<Unit>) -> Unit)? = null): Boolean` | OTA 시작 (내부적으로 `com.lightstick.ota.OtaManager` 위임). 방식은 GATT 서비스로 자동 선택(응원봉 Telink / 중계기·리피터 SMP, §8) |
+| `startOta(firmware: ByteArray, otaType: OtaType, onProgress, onResult): Boolean` | 방식 지정 (@since 2.300.0) |
+| `abortOta(): Boolean` | 진행 중인 OTA 중단. SMP 업데이트 중에는 SDK 연결이 없어도 동작 |
 
 ### 2.8 게임 모드
 
@@ -539,7 +540,11 @@ device.playTimeline(efx.body.toFrames())
 ### `OtaManager` (object)
 | 메서드 | 설명 |
 |---|---|
-| `startOta(device: Device, firmwareBytes: ByteArray, preferredMtu: Int = 247, startOpcodes: ByteArray? = null, onProgress: (OtaProgress) -> Unit = {}, onResult: (OtaResult) -> Unit = {})` | OTA 시작. 연결 안 돼있으면 즉시 `onResult(false, ...)` |
+| `startOta(device: Device, firmwareBytes: ByteArray, preferredMtu: Int = 247, startOpcodes: ByteArray? = null, onProgress: (OtaProgress) -> Unit = {}, onResult: (OtaResult) -> Unit = {})` | OTA 시작(`OtaType.AUTO`). 연결 안 돼있으면 즉시 `onResult(false, ...)` |
+| `startOta(device, firmwareBytes, otaType: OtaType, preferredMtu, startOpcodes, onProgress, onResult)` | 방식 지정 (@since 2.300.0) |
+| `detectOtaType(device): OtaType?` | 연결된 기기의 GATT 서비스로 판별: Telink OTA 서비스 → `TELINK`, SMP 서비스 → `NORDIC_SMP`, 없으면 `null` (@since 2.300.0) |
+| `isSmpLibraryAvailable(): Boolean` | 앱에 `mcumgr-ble`이 들어 있는지 (@since 2.300.0) |
+| `isSmpUpdateInProgress(device): Boolean` | 중계기·리피터 SMP 업데이트 진행 중 여부(이 동안 SDK는 그 기기와 연결돼 있지 않음) (@since 2.300.0) |
 | `abortOta(device: Device)` | 중단 (세션 없어도 안전) |
 | `state(device: Device): Flow<OtaStatus>` | 상태 Flow (hot) |
 
@@ -554,6 +559,17 @@ data class OtaResult(val ok: Boolean, val message: String? = null)  // OtaManage
 내부 프로토콜(Telink Legacy OTA — MTU 협상 → START → PDU 전송 → END → RESULT notify)은 [`BLE_PROTOCOL.md` §4.6](./BLE_PROTOCOL.md#46-ota-telink-legacy-프로토콜-시퀀스) 참고.
 
 `Device.startOta`/`Device.abortOta`는 이 `OtaManager`를 내부적으로 호출하는 편의 래퍼.
+
+### `OtaType` (enum, @since 2.300.0)
+`AUTO`(GATT 서비스로 선택) / `TELINK`(응원봉) / `NORDIC_SMP`(중계기 RL·리피터 RP, 규격 v2.3 §4.9)
+
+### 중계기·리피터 OTA (SMP, 규격 v2.3 §4.9) — 2.300.0~
+- **앱 의존성 필수**: SDK를 .aar 파일로 넣으므로 전이 의존성이 없다. 앱 `build.gradle.kts`에 `implementation("no.nordicsemi.android:mcumgr-ble:2.2.1")`을 추가한다(없으면 SMP 업데이트만 실패하고 나머지는 동작). 2.2.x는 Kotlin 2.0 stdlib(2.0.21)로 빌드된 마지막 계열이다 — 더 새 버전은 kotlin-stdlib 2.1~2.4를 끌어와 Kotlin 2.0.x 앱이 컴파일하지 못할 수 있다.
+- **파일**: 서명된 `zephyr.signed.bin`을 그대로 넘긴다(.zip 아님). MCUboot 이미지가 아니면 연결을 건드리기 전에 실패한다. 중계기·리피터 이미지는 같은 키로 서명돼 기기가 거부하지 않으므로 **RL/RP 파일 구분은 앱이 한다**(파일 이름·기기 이름 접미사).
+- **흐름**: SDK가 자기 GATT 연결을 먼저 끊고(기기는 동시 연결 1개 — 앱에는 `Disconnected(USER_REQUESTED)`가 온다) 0.5초 뒤 라이브러리가 새로 연결해 **TEST_ONLY** 모드로 업로드한다(라이브러리 기본값 CONFIRM_ONLY는 롤백이 없어 쓰지 않음). 기기가 재부팅하면 SDK가 SMP로 다시 연결해 ① 60초 안에 돌아오는지 ② slot 0이 새 이미지인지(해시, 없으면 버전 — 이전 이미지면 **롤백 실패**) ③ 펌웨어가 부팅 30초 뒤 스스로 확정해 `confirmed`가 되는지(재연결 후 90초 안)를 확인한 뒤에만 성공을 알린다.
+- **진행률**: 업로드 0~95, 확정 확인 후 100. 상태 Flow는 PREPARE → TRANSFER → VERIFY → COMPLETE.
+- 업데이트가 끝날 때까지 그 기기에 대한 `connect`는 실패한다. 끝나면 앱이 다시 연결한다. 본딩이 안 된 폰은 연결 때 페어링 팝업이 뜬다(Just Works).
+- 공연 중 업데이트 금지, 화면 꺼짐·백그라운드 전환 방지(포그라운드 서비스 등)는 앱이 맡는다(§4.9.7).
 
 ---
 
