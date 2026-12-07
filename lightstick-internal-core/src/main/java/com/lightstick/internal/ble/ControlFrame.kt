@@ -30,7 +30,16 @@ object ControlFrame {
         }
     }
 
-    /** 1..255 cyclic (0 skipped, same convention as the timeline effectIndex). */
+    /** 0..255 cyclic. The firmware only needs the value to differ from the previous command. */
     @JvmStatic
-    fun nextEffectIndex(current: Int): Int = (current % EFFECT_INDEX_MAX) + 1
+    fun nextEffectIndex(current: Int): Int = (current + 1) and EFFECT_INDEX_MAX
+
+    /**
+     * Random starting value (0..255) for a new connection. Wands and relays drop a control whose
+     * (command, target, effectIndex) equals the previous one, so starting every connection at the
+     * same value could drop the first command after a reconnect / app restart (v2.3 §2.7.2) and
+     * would often collide with the relay's own auto SHOW_EXIT sequence (§2.6.5).
+     */
+    @JvmStatic
+    fun randomEffectIndex(): Int = kotlin.random.Random.nextInt(EFFECT_INDEX_MAX + 1)
 }

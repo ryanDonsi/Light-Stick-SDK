@@ -246,7 +246,7 @@ SDK의 Kotlin API 이름/시그니처는 다루지 않으며, 오직 **서비스
 
 #### 2.7.4 SDK 동작과 한계
 
-- **API**: `Device.sendControl(cmd, groupMask)` 및 `showEnter/showExit/pauseShow/resumeShow/systemOff`. 호출마다 SDK가 effectIndex(1..255 순환)를 자동 증가시킨다. 존재 확인은 `supportsControl()`(FF0A 유무).
+- **API**: `Device.sendControl(cmd, groupMask)` 및 `showEnter/showExit/pauseShow/resumeShow/systemOff`. 호출마다 SDK가 effectIndex를 자동 증가시킨다(0..255 순환, 연결마다 무작위 시작 — v2.3 §2.7.2, 2.300.0~). 존재 확인은 `supportsControl()`(FF0A 유무).
 - **타임라인 pause/resume 연동**: `Device.pauseTimeline()`은 SDK 전송 정지와 함께 Control `PAUSE`(groupMask=0)를 보내고, `Device.resumeTimeline()`은 재전송할 프레임이 없어도 항상 `RESUME`(groupMask=0)을 먼저 보낸 뒤 필요하면 현재 프레임을 재전송한다. 타임라인 pause/resume은 **groupMask=0(모든 응원봉) 고정**이며 그룹 대상은 지정할 수 없다 — 그룹 단위 제어가 필요하면 `pauseShow(groupMask)`/`resumeShow(groupMask)`를 쓰고 프레임 전송은 앱이 관리한다. 대상은 연결된 기기 하나가 아니라 중계기/Master를 통해 도달하는 **모든 응원봉**이다. BLE 모드에서 FF09=0이어도 Control은 규격상 항상 전파되므로(§2.6) 주변 응원봉이 함께 일시정지될 수 있다 — 개인 알림용 이벤트는 `pauseTimeline` 대신 `sendEffect`를 쓴다(`sendEffect`는 Control 없이 SDK 쪽에서 타임라인을 멈춘다).
 - **RESUME 전송**: `resumeTimeline()`은 RESUME을 **1회** 보낸다(SDK 자동 재전송 없음). ACK가 없어 놓친 응원봉은 다음 Effect가 올 때까지 얼어 있을 수 있으므로, 필요하면 앱이 `resumeShow()`로 다시 보낸다(멱등 — 이미 재생 중인 응원봉은 무시). `Device.resumeShow()`/`sendControl()` 호출마다 effectIndex는 SDK가 자동 증가시킨다.
 - **호출 순서**: 응원봉이 PAUSE 중일 때 새 Effect/타임라인 프레임이 도착하면 일시정지가 해제된다. 일시정지 중에는 프레임을 보내지 말고, 일시정지 중 `sendEffect`를 보낸 경우 `resumeTimeline()`을 마지막에 호출한다(이 경우 RESUME은 응원봉이 무시하고 프레임이 재전송된다). RESUME은 효과를 **처음부터** 재시작하므로 타임라인 위치와 응원봉 애니메이션 위상은 다를 수 있다.

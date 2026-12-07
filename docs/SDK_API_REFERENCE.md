@@ -163,7 +163,7 @@ data class Device(val mac: String, val name: String? = null, val rssi: Int? = nu
 | `getCommandQueueStats(): CommandQueueStats?` | 이 기기의 GATT 명령 큐 카운터(디버그/튜닝용). 연결되지 않았으면 `null`. 필드는 §3 `CommandQueueStats` 참고. `dropped`가 0이 아니면 큐 오버플로로 명령이 유실된 것 — `LSBluetooth.setCommandQueueSize`/`setCommandIntervalMs`를 조정. 어느 스레드에서든 호출 가능하지만 값들은 대략적으로만 일관됨 (@since 2.200.0) |
 | `resetCommandQueueStats(): Boolean` | 위 카운터를 0으로 초기화(대기 중인 명령은 그대로, `peakPending`은 현재 대기 수부터 다시 집계). 연결되지 않았으면 `false` (@since 2.200.0) |
 | `supportsControl(): Boolean` | FF0A(Control) **특성 존재 여부** 확인 (중계기 / BLE 모드 Master) |
-| `sendControl(cmd: ControlCmd, groupMask: Long = Group.ALL_SINGLE): Boolean` | FF0A Write With Response. `groupMask` 기본 0 = **모든 응원봉**, `ALL_GROUPS` = 그룹 배정된 모든 응원봉, `GRPn` OR 조합 = 해당 그룹(미배정 응원봉은 0이 아닌 마스크를 무시). effectIndex는 SDK가 호출마다 자동 증가. 연결 안 됨/FF0A 없음이면 `false` |
+| `sendControl(cmd: ControlCmd, groupMask: Long = Group.ALL_SINGLE): Boolean` | FF0A Write With Response. `groupMask` 기본 0 = **모든 응원봉**, `ALL_GROUPS` = 그룹 배정된 모든 응원봉, `GRPn` OR 조합 = 해당 그룹(미배정 응원봉은 0이 아닌 마스크를 무시). effectIndex는 SDK가 호출마다 자동 증가(0..255 순환, 연결마다 무작위 시작, 2.300.0~). 연결 안 됨/FF0A 없음이면 `false` |
 | `showExit()` | `SHOW_EXIT` (groupMask=0) — **잠금 해제**(v2.3: LOCKED → IDLE) |
 | ~~`showEnter()`~~ | **Deprecated(2.300.0~)** — v2.3 응원봉은 SHOW_ENTER를 무시하고 payload가 적용되면 스스로 버튼을 잠근다. v2.2 응원봉 혼재 대비로만 남김 |
 | `pauseShow(groupMask = 0)` / `resumeShow(groupMask = 0)` | `PAUSE`(현재 색에서 얼림) / `RESUME`(마지막 효과를 **처음부터** 재시작, 일시정지 중일 때만 동작) |

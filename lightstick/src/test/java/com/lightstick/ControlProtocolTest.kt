@@ -63,11 +63,17 @@ class ControlProtocolTest {
         assertThrows(IllegalArgumentException::class.java) { ControlFrame.build(1, 0L, 256) }
     }
 
-    @Test fun effectIndexCyclesSkippingZero() {
+    @Test fun effectIndexCyclesThroughZero() {
         assertEquals(1, ControlFrame.nextEffectIndex(0))
         assertEquals(2, ControlFrame.nextEffectIndex(1))
         assertEquals(255, ControlFrame.nextEffectIndex(254))
-        assertEquals(1, ControlFrame.nextEffectIndex(255))
+        assertEquals(0, ControlFrame.nextEffectIndex(255))
+    }
+
+    @Test fun randomEffectIndexInRangeAndVaries() {
+        val values = (1..500).map { ControlFrame.randomEffectIndex() }
+        assertTrue(values.all { it in 0..255 })
+        assertTrue(values.toSet().size > 50)
     }
 
     @Test fun effectPayloadRejectsControlFrame() {

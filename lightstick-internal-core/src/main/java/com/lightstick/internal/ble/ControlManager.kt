@@ -17,7 +17,8 @@ import com.lightstick.internal.util.Log
  *   Offset 18-19 reserved    (0)
  *
  * Written with Write With Response (spec §5). Because an identical 20-byte frame is dropped as a
- * duplicate by relays / masters / slaves, [effectIndex] is advanced on every [send].
+ * duplicate by relays / masters / slaves, [effectIndex] is advanced on every [send] (0..255 cyclic,
+ * random start per connection — v2.3 §2.7.2).
  */
 internal class ControlManager(private val gattClient: GattClient) {
 
@@ -25,7 +26,8 @@ internal class ControlManager(private val gattClient: GattClient) {
         private fun ByteArray.toHex() = joinToString(" ") { "%02X".format(it) }
     }
 
-    @Volatile private var effectIndex: Int = 0
+    /** Last value sent; the first [send] uses the value after this random start. */
+    @Volatile private var effectIndex: Int = ControlFrame.randomEffectIndex()
 
     /** True if the connected device exposes FF0A under LCS_SERVICE. Call after service discovery. */
     fun isControlSupported(): Boolean =
