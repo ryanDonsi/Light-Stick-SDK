@@ -1,4 +1,4 @@
-# Light-Stick SDK API 레퍼런스 (v2.200.4)
+# Light-Stick SDK API 레퍼런스 (v2.300.0)
 
 `com.lightstick` 패키지(모듈: `lightstick`, `lightstick-internal-core`, 배포 아티팩트: `lightstick-sdk`)가 제공하는
 **공개(public) Kotlin API**를 모두 정리한 문서. 순수 BLE 와이어 프로토콜은 [`BLE_PROTOCOL.md`](./BLE_PROTOCOL.md)를 참고.
@@ -575,4 +575,10 @@ data class OtaResult(val ok: Boolean, val message: String? = null)  // OtaManage
 
 ## 9. 버전
 
-`lightstick` / `lightstick-internal-core` / `lightstick-sdk` 세 모듈 모두 `group="com.lightstick"`, `version="2.200.4"`으로 통일 배포.
+`lightstick` / `lightstick-internal-core` / `lightstick-sdk` 세 모듈 모두 `group="com.lightstick"`, `version="2.300.0"`으로 통일 배포.
+
+**버전 형식**: 펌웨어가 `M.m.b`(규격 v2.3 §6)이면 SDK는 `M.mbb.B` — 앞 두 자리는 대응하는 프로토콜/펌웨어, 마지막 `B`는 SDK 빌드. 규격서 외 사유로 SDK를 고치면 `B`를 1 올린다.
+
+| SDK | 내용 |
+|---|---|
+| 2.300.0 | 프로토콜 v2.3 r8 대응: `FirmwareVersion` 3자리(구형 2.2xx 포함), `SHOW_ENTER` deprecated, Control effectIndex 0..255 순환·연결마다 무작위 시작, 중계기·리피터 SMP OTA(`OtaType`) |
