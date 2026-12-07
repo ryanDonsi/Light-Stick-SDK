@@ -246,6 +246,12 @@ internal class GattClient(
     fun hasCharacteristic(serviceUuid: java.util.UUID, charUuid: java.util.UUID): Boolean =
         gatt?.getService(serviceUuid)?.getCharacteristic(charUuid) != null
 
+    /** Discovered services and their characteristics, for diagnostics ("svc[char,char] ..."). */
+    fun serviceSummary(): String =
+        gatt?.services?.joinToString(" ") { svc ->
+            svc.uuid.toString() + svc.characteristics.joinToString(",", "[", "]") { it.uuid.toString() }
+        } ?: "(not connected)"
+
     /**
      * MTU 변경 요청 (API 21+).
      */

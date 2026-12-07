@@ -1103,9 +1103,11 @@ object Facade {
      */
     fun detectOtaType(mac: String): Int {
         val g = sessions[mac]?.gatt ?: return OTA_TYPE_AUTO
+        // SMP first: relays/repeaters can also expose the Telink OTA service UUID without its
+        // data characteristic (seen on a v2.3 relay, 12/7), so the service alone is not proof.
         return when {
-            g.hasService(UuidConstants.OTA_SERVICE) -> OTA_TYPE_TELINK
             g.hasService(UuidConstants.SMP_SERVICE) -> OTA_TYPE_SMP
+            g.hasCharacteristic(UuidConstants.OTA_SERVICE, UuidConstants.OTA_DATA) -> OTA_TYPE_TELINK
             else -> OTA_TYPE_AUTO
         }
     }
@@ -1134,7 +1136,12 @@ object Facade {
         when (type) {
             OTA_TYPE_SMP -> { startSmpOta(mac, firmware, onProgress, onResult); return }
             OTA_TYPE_TELINK -> Unit
-            else -> { onResult(Result.failure(IllegalStateException("No OTA service (Telink or SMP) on $mac"))); return }
+            else -> {
+                val services = sessions[mac]?.gatt?.serviceSummary().orEmpty()
+                Log.i("Facade", "No OTA path on $mac. GATT: $services")
+                onResult(Result.failure(IllegalStateException("No OTA service (Telink data char or SMP) on $mac. GATT: $services")))
+                return
+            }
         }
         val s = requireSession(mac)
         val otaMgr = s.ota ?: OtaManager(s.gatt).also { mgr -> sessions[mac] = s.copy(ota = mgr) }
