@@ -259,12 +259,12 @@ data class DeviceInfo(
     val isConnected: Boolean = false,
     val lastUpdated: Long = System.currentTimeMillis()
 ) {
-    val firmwareVersion: FirmwareVersion?                 // firmwareRevision 파싱 (v2.2 §6), 실패 시 null
+    val firmwareVersion: FirmwareVersion?                 // firmwareRevision 파싱 (v2.3 §6.5, 구형 2.2xx 포함), 실패 시 null
 }
 ```
 
-### `FirmwareVersion` (data class, `Comparable`) — v2.2 §6
-펌웨어 버전 `<메이저>.<마이너+빌드 3자리>`(예: `2.200`, `2.201`). 비교는 **숫자**(메이저 → 마이너+빌드)이며 `2.200 < 2.201 < 2.300`. `FirmwareVersion.parse(String?)`(이전 체계 `1.0.x` 등 형식이 다르면 `null`), 상수 `FirmwareVersion.PROTOCOL_2_2`(`2.200`).
+### `FirmwareVersion(major, minor, build)` (data class, `Comparable`) — v2.3 §6
+펌웨어 버전 `<메이저>.<마이너>.<빌드>`(예: `2.3.0`, `2.3.25`). 비교는 **숫자**(메이저 → 마이너 → 빌드)이며 `1.0.7 < 2.2.0(구형 2.200) < 2.2.3(구형 2.203) < 2.3.0 < 2.3.1 < 2.3.25`. `FirmwareVersion.parse(String?)`는 숫자 3개는 그대로, 숫자 2개이고 둘째가 3자리이면 구형 표기(`2.203` → 2.2.3)로 읽고 그 밖은 `null`. `toString()`은 항상 `2.2.3` 형식. 상수 `PROTOCOL_2_2`(2.2.0), `PROTOCOL_2_3`(2.3.0). **2.300.0에서 생성자가 `(major, minorBuild)` → `(major, minor, build)`로 바뀜.**
 
 ### `CommandQueueStats` (data class) — `Device.getCommandQueueStats()` 반환 (@since 2.200.0)
 ```kotlin

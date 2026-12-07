@@ -77,23 +77,30 @@ class ControlProtocolTest {
 
     @Test fun firmwareVersionOrdering() {
         val v = { s: String -> FirmwareVersion.parse(s)!! }
-        assertTrue(v("2.200") < v("2.201"))
-        assertTrue(v("2.201") < v("2.202"))
-        assertTrue(v("2.202") < v("2.300"))
-        assertTrue(v("2.999") < v("3.000"))
+        // §6.5 example order
+        val ordered = listOf("1.0.7", "2.200", "2.203", "2.3.0", "2.3.1", "2.3.25").map(v)
+        assertEquals(ordered, ordered.sorted())
+        assertTrue(v("2.203") < v("2.3.0"))                  // legacy 2.203 = 2.2.3
+        assertTrue(v("2.3.9") < v("2.3.10"))                 // numeric, not lexical
         assertTrue(v("2.201") >= FirmwareVersion.PROTOCOL_2_2)
-        assertFalse(v("2.150") >= FirmwareVersion.PROTOCOL_2_2)
+        assertFalse(v("1.0.7") >= FirmwareVersion.PROTOCOL_2_2)
+        assertFalse(v("2.205") >= FirmwareVersion.PROTOCOL_2_3)
+        assertTrue(v("2.3.0") >= FirmwareVersion.PROTOCOL_2_3)
     }
 
     @Test fun firmwareParsing() {
-        assertEquals(FirmwareVersion(2, 201), FirmwareVersion.parse(" 2.201\u0000"))
-        assertEquals(FirmwareVersion(2, 200), FirmwareVersion.parse("v2.200"))
-        assertEquals(FirmwareVersion(2, 200), FirmwareVersion.parse("2.2"))      // right-padded
-        assertNull(FirmwareVersion.parse("1.0.7"))                               // legacy scheme unsupported
-        assertNull(FirmwareVersion.parse("unknown"))
+        assertEquals(FirmwareVersion(2, 3, 1), FirmwareVersion.parse(" 2.3.1\u0000"))
+        assertEquals(FirmwareVersion(2, 3, 25), FirmwareVersion.parse("v2.3.25"))
+        assertEquals(FirmwareVersion(1, 0, 7), FirmwareVersion.parse("1.0.7"))
+        assertEquals(FirmwareVersion(2, 2, 3), FirmwareVersion.parse("2.203"))   // legacy
+        assertEquals(FirmwareVersion(2, 2, 0), FirmwareVersion.parse("2.200"))   // legacy
+        assertNull(FirmwareVersion.parse("2.2"))                                  // 2 numbers, not 3-digit
         assertNull(FirmwareVersion.parse("2.2000"))
+        assertNull(FirmwareVersion.parse("2.3.x"))
+        assertNull(FirmwareVersion.parse("2..1"))
+        assertNull(FirmwareVersion.parse("unknown"))
         assertNull(FirmwareVersion.parse(null))
-        assertEquals("2.200", FirmwareVersion(2, 200).toString())
-        assertEquals("2.201", FirmwareVersion(2, 201).toString())
+        assertEquals("2.3.1", FirmwareVersion(2, 3, 1).toString())
+        assertEquals("2.2.3", FirmwareVersion.parse("2.203").toString())
     }
 }
