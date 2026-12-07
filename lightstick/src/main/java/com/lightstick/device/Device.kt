@@ -733,7 +733,7 @@ data class Device(
      *        must obtain user confirmation (UI) before calling; the SDK does not ask.**
      * @param groupMask Target: [Group.ALL_SINGLE] (0, default) = every wand, [Group.ALL_GROUPS] =
      *        every wand that has a group, or `GRPn` bits OR'd together. Ungrouped wands ignore
-     *        a non-zero mask. SHOW_ENTER / SHOW_EXIT should use 0.
+     *        a non-zero mask. SHOW_EXIT should use 0.
      * @return `true` if enqueued; `false` if not connected or FF0A is absent.
      * @throws SecurityException If [Manifest.permission.BLUETOOTH_CONNECT] is missing.
      * @since 2.200.0
@@ -748,11 +748,16 @@ data class Device(
         }
     }
 
-    /** [ControlCmd.SHOW_ENTER] shortcut. @since 2.200.0 */
+    /**
+     * [ControlCmd.SHOW_ENTER] shortcut. **Unused since protocol v2.3** (wands ignore it; buttons
+     * lock automatically when a payload is applied). @since 2.200.0
+     */
+    @Deprecated("Protocol v2.3 wands ignore SHOW_ENTER; buttons lock automatically when a payload is applied.")
+    @Suppress("DEPRECATION")
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun showEnter(): Boolean = sendControl(ControlCmd.SHOW_ENTER)
 
-    /** [ControlCmd.SHOW_EXIT] shortcut. @since 2.200.0 */
+    /** [ControlCmd.SHOW_EXIT] shortcut — unlock (v2.3: LOCKED → IDLE). @since 2.200.0 */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun showExit(): Boolean = sendControl(ControlCmd.SHOW_EXIT)
 

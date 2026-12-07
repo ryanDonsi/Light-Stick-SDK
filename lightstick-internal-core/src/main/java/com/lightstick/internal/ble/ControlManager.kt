@@ -11,7 +11,7 @@ import com.lightstick.internal.util.Log
  * Layout C (20 bytes):
  *   Offset 0     msgType     (u8)      – always 3 (CONTROL)
  *   Offset 1-4   groupMask   (u32 LE)  – 0 = every wand, 0xFFFFFFFF = every grouped wand, bit(N-1) = group N
- *   Offset 5     cmdIndex    (u8)      – SHOW_ENTER(1) / SHOW_EXIT(2) / PAUSE(3) / RESUME(4) / SYSTEM_OFF(5)
+ *   Offset 5     cmdIndex    (u8)      – SHOW_ENTER(1, unused since v2.3) / SHOW_EXIT(2) / PAUSE(3) / RESUME(4) / SYSTEM_OFF(5)
  *   Offset 6-16  reserved    (0)
  *   Offset 17    effectIndex (u8)      – dedup sequence; must change for every new command (resends included)
  *   Offset 18-19 reserved    (0)

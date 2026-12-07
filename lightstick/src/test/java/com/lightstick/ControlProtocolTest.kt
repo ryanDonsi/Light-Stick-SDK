@@ -13,7 +13,7 @@ import org.junit.Test
 class ControlProtocolTest {
 
     @Test fun controlCmdCodes() {
-        assertEquals(1, ControlCmd.SHOW_ENTER.cmdIndex)
+        @Suppress("DEPRECATION") assertEquals(1, ControlCmd.SHOW_ENTER.cmdIndex)
         assertEquals(2, ControlCmd.SHOW_EXIT.cmdIndex)
         assertEquals(3, ControlCmd.PAUSE.cmdIndex)
         assertEquals(4, ControlCmd.RESUME.cmdIndex)
@@ -38,7 +38,7 @@ class ControlProtocolTest {
     }
 
     @Test fun showEnterFrameLayout() {
-        val f = ControlFrame.build(ControlCmd.SHOW_ENTER.cmdIndex, 0L, 7)
+        @Suppress("DEPRECATION") val f = ControlFrame.build(ControlCmd.SHOW_ENTER.cmdIndex, 0L, 7)
         assertEquals(20, f.size)
         val expected = ByteArray(20).also { it[0] = 3; it[5] = 1; it[17] = 7 }
         assertArrayEquals(expected, f)

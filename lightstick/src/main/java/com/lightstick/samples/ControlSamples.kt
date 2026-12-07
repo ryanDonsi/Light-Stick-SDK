@@ -19,12 +19,12 @@ object ControlSamples {
     fun sampleShowFlow(device: Device) {
         if (!device.supportsControl()) return           // FF0A missing
 
-        device.showEnter()                              // enter show mode (LED unchanged)
+        // v2.3: no SHOW_ENTER — wands lock their buttons once an effect is applied
         // ... send effects with device.sendEffect(...) during the show ...
         device.pauseShow()                              // freeze every wand on its current color
         device.resumeShow()                             // restart the last effect from the beginning
         device.sendControl(ControlCmd.PAUSE, Group.GRP1 or Group.GRP2) // only groups 1 + 2
-        device.showExit()                               // leave show mode
+        device.showExit()                               // unlock (LOCKED -> IDLE)
     }
 
     /** SYSTEM_OFF cannot be undone remotely: the app must show its own confirmation UI first. */

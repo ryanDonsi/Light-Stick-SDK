@@ -164,7 +164,8 @@ data class Device(val mac: String, val name: String? = null, val rssi: Int? = nu
 | `resetCommandQueueStats(): Boolean` | 위 카운터를 0으로 초기화(대기 중인 명령은 그대로, `peakPending`은 현재 대기 수부터 다시 집계). 연결되지 않았으면 `false` (@since 2.200.0) |
 | `supportsControl(): Boolean` | FF0A(Control) **특성 존재 여부** 확인 (중계기 / BLE 모드 Master) |
 | `sendControl(cmd: ControlCmd, groupMask: Long = Group.ALL_SINGLE): Boolean` | FF0A Write With Response. `groupMask` 기본 0 = **모든 응원봉**, `ALL_GROUPS` = 그룹 배정된 모든 응원봉, `GRPn` OR 조합 = 해당 그룹(미배정 응원봉은 0이 아닌 마스크를 무시). effectIndex는 SDK가 호출마다 자동 증가. 연결 안 됨/FF0A 없음이면 `false` |
-| `showEnter()` / `showExit()` | `SHOW_ENTER` / `SHOW_EXIT` (groupMask=0) |
+| `showExit()` | `SHOW_EXIT` (groupMask=0) — **잠금 해제**(v2.3: LOCKED → IDLE) |
+| ~~`showEnter()`~~ | **Deprecated(2.300.0~)** — v2.3 응원봉은 SHOW_ENTER를 무시하고 payload가 적용되면 스스로 버튼을 잠근다. v2.2 응원봉 혼재 대비로만 남김 |
 | `pauseShow(groupMask = 0)` / `resumeShow(groupMask = 0)` | `PAUSE`(현재 색에서 얼림) / `RESUME`(마지막 효과를 **처음부터** 재시작, 일시정지 중일 때만 동작) |
 | `systemOff(groupMask = 0)` | `SYSTEM_OFF` — **원격 복구 불가**(버튼으로만 켤 수 있음). 사용자 확인 UI는 **앱이 구현**, SDK는 확인하지 않음 |
 
@@ -375,8 +376,8 @@ fun Color.toRgbBytes(): ByteArray                        // [r,g,b] 3바이트
 ### `ControlCmd` (enum, cmdIndex) — `Device.sendControl`의 명령 인자 (v2.2)
 | 값 | cmdIndex | 설명 |
 |---|---|---|
-| SHOW_ENTER | 1 | 공연 모드 진입 (LED 변화 없음) |
-| SHOW_EXIT | 2 | 공연 모드 해제 (일시정지 중이면 해제 + 소등) |
+| ~~SHOW_ENTER~~ | 1 | **Deprecated(2.300.0~)** v2.3 응원봉은 무시(v2.2 공연 모드 진입) |
+| SHOW_EXIT | 2 | **잠금 해제**(v2.3: LOCKED → IDLE, 일시정지 중이면 해제 + 소등). 앱 연결이 끊기면 v2.3 중계기가 10초 뒤 스스로 방송 |
 | PAUSE | 3 | 현재 효과를 얼림 (duration 타이머도 정지) |
 | RESUME | 4 | 얼린 효과를 처음부터 재시작 (일시정지 중일 때만) |
 | SYSTEM_OFF | 5 | 전원 끄기 — 복구 불가 |

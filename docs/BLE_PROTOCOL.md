@@ -205,8 +205,8 @@ SDK의 Kotlin API 이름/시그니처는 다루지 않으며, 오직 **서비스
 
 | 값 | 이름 | 의미 |
 |---|---|---|
-| 1 | SHOW_ENTER | 공연 모드 진입 |
-| 2 | SHOW_EXIT | 공연 모드 해제 |
+| 1 | SHOW_ENTER | 공연 모드 진입 (**v2.3: 미사용, 응원봉이 무시**) |
+| 2 | SHOW_EXIT | 공연 모드 해제 (**v2.3: 잠금 해제** — 버튼 상태 LOCKED → IDLE) |
 | 3 | PAUSE | 현재 효과를 **얼린다**(일시정지) |
 | 4 | RESUME | 얼린 효과를 **처음부터 재시작**한다 |
 | 5 | SYSTEM_OFF | 응원봉 **전원 끄기**(시스템 종료) |
@@ -221,7 +221,9 @@ SDK의 Kotlin API 이름/시그니처는 다루지 않으며, 오직 **서비스
 | RESUME | **일시정지 중일 때만** | 무시 (재생 중이면 다시 시작하지 않음) |
 | SYSTEM_OFF | **항상** (공연 모드·일시정지·게임·그룹 셋업 중에도) | 이미 꺼진 응원봉은 수신하지 못하므로 영향 없음 |
 
-**SHOW_ENTER / SHOW_EXIT**: 공연 모드 상태는 RAM에만 유지하며 재부팅하면 해제된다. 공연 모드 중에는 전원 끄기(길게 누르기)를 제외한 모든 버튼을 무시한다(게임 진행 중 게임 규칙의 버튼, 그룹 가입 대기 중 그룹 확정 버튼은 허용). 고객 요구에 따라 버튼 전원 끄기까지 막는 빌드 옵션이 있어도 SYSTEM_OFF로는 전원을 끌 수 있다. 공연 모드는 **명시적인 SHOW_ENTER로만** 진입한다. SHOW_ENTER는 LED를 바꾸지 않는다. SHOW_EXIT는 일시정지 중이었다면 해제하고 **소등**한다(일시정지가 아니면 LED 그대로).
+> **v2.3 변경**: 공연 모드(SHOW_ENTER)는 폐지되고, 응원봉(RF 모드)은 적용된 payload에 따라 버튼 상태(IDLE/LOCKED/GROUP_PENDING/GAME/RFCFG_ARMED)를 갖는다. 앱은 SHOW_ENTER를 보내지 않고 연결 직후 전체 blink를 보내며(→ LOCKED), SHOW_EXIT는 잠금 해제다. 앱(payload) 연결이 끊기면 v2.3 중계기가 10초 뒤 SHOW_EXIT를 자동 방송한다. 아래는 v2.2 설명이다.
+
+**SHOW_ENTER / SHOW_EXIT (v2.2)**: 공연 모드 상태는 RAM에만 유지하며 재부팅하면 해제된다. 공연 모드 중에는 전원 끄기(길게 누르기)를 제외한 모든 버튼을 무시한다(게임 진행 중 게임 규칙의 버튼, 그룹 가입 대기 중 그룹 확정 버튼은 허용). 고객 요구에 따라 버튼 전원 끄기까지 막는 빌드 옵션이 있어도 SYSTEM_OFF로는 전원을 끌 수 있다. 공연 모드는 **명시적인 SHOW_ENTER로만** 진입한다. SHOW_ENTER는 LED를 바꾸지 않는다. SHOW_EXIT는 일시정지 중이었다면 해제하고 **소등**한다(일시정지가 아니면 LED 그대로).
 
 **PAUSE**: 효과의 애니메이션 진행을 멈추고 지금 표시 중인 색에서 LED를 고정한다. duration 타이머도 멈춘다. 일시정지 중에도 수신은 계속한다. 재생 중인 효과가 없으면 아무 일도 없다.
 
@@ -434,15 +436,15 @@ Android                                              응원봉
 ### 4.7 공연 제어 시퀀스 (v2.2 신규)
 
 ```
-공연 시작 전  Android ── Write FF0A (CONTROL, SHOW_ENTER,  groupMask=0, effectIndex=n)   ──▶ 중계기 ─(방송)─▶ 전체 응원봉
+연결 직후     Android ── Write FF02 (EFFECT, 전체 blink)                              ──▶ 중계기 ─(방송)─▶ 전체 응원봉 (v2.3: LOCKED, SHOW_ENTER 미사용)
 공연 중       Android ── Write FF02 (EFFECT ...) ──▶ ...
 일시정지      Android ── Write FF0A (CONTROL, PAUSE,       groupMask=0, effectIndex=n+1) ──▶ ... 현재 색에서 정지
 재개          Android ── Write FF0A (CONTROL, RESUME,      groupMask=0, effectIndex=n+2) ──▶ ... 마지막 효과를 처음부터 재시작
-공연 종료     Android ── Write FF0A (CONTROL, SHOW_EXIT,   groupMask=0, effectIndex=n+3) ──▶ ... 공연 모드 해제
+공연 종료     Android ── Write FF0A (CONTROL, SHOW_EXIT,   groupMask=0, effectIndex=n+3) ──▶ ... 잠금 해제(IDLE). 앱이 끊기면 v2.3 중계기가 자동 전송
 전원 끄기     Android ── Write FF0A (CONTROL, SYSTEM_OFF,  groupMask=0, effectIndex=n+4) ──▶ ... 응원봉 전원 꺼짐
 ```
 - 각 control 명령은 effectIndex를 새 값으로 보낸다(SDK는 자동). 직전 프레임과 20바이트가 같으면 중복으로 버려진다.
-- 중요한 명령(SHOW_ENTER/SHOW_EXIT/SYSTEM_OFF)은 새 effectIndex로 재전송할 수 있다. 명령이 멱등이므로 이미 처리한 응원봉은 영향을 받지 않는다.
+- 중요한 명령(SHOW_EXIT/SYSTEM_OFF)은 새 effectIndex로 재전송할 수 있다. 명령이 멱등이므로 이미 처리한 응원봉은 영향을 받지 않는다.
 - groupMask로 PAUSE/RESUME/SYSTEM_OFF 대상을 그룹으로 좁힐 수 있다. 미배정 응원봉은 groupMask≠0 control을 무시한다.
 - SYSTEM_OFF는 복구할 수 없으므로 앱은 사용자 확인 후에 보낸다.
 
