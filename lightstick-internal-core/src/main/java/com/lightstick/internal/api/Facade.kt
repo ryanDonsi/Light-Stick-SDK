@@ -13,6 +13,7 @@ import com.lightstick.internal.ble.queue.CommandQueueSnapshot
 import com.lightstick.internal.ble.ota.OtaManager
 import com.lightstick.internal.ble.ota.OtaState
 import com.lightstick.internal.ble.ota.SmpImage
+import com.lightstick.internal.ble.ota.SmpImageCheck
 import com.lightstick.internal.ble.ota.SmpOtaEngine
 import com.lightstick.internal.ble.ota.isSmpLibraryAvailable
 import com.lightstick.internal.ble.state.InternalConnectionState
@@ -1172,10 +1173,10 @@ object Facade {
         val problem = when {
             smpUpdates.containsKey(mac) -> "SMP update already in progress on $mac"
             !isSmpLibraryAvailable() ->
-                "SMP update needs the Nordic library: add implementation(\"no.nordicsemi.android:mcumgr-ble:2.2.1\") to the app"
+                "SMP update needs the Nordic library: add implementation(\"no.nordicsemi.android:mcumgr-ble:2.2.2\") to the app"
             sessions[mac]?.gatt?.hasService(UuidConstants.SMP_SERVICE) != true -> "Device $mac has no SMP service"
             !SmpImage.isMcuBootImage(firmware) -> "Not an MCUboot image (signed .bin expected)"
-            else -> null
+            else -> SmpImageCheck.problem(firmware)?.let { "Invalid MCUboot image: $it" }
         }
         if (problem != null) {
             onResult(Result.failure(IllegalStateException(problem)))
