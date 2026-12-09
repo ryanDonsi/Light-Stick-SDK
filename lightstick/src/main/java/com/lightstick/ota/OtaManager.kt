@@ -74,7 +74,7 @@ object OtaManager {
      * boot); a device that comes back with the old image (rollback), does not come back within
      * 60 s, or does not confirm within 90 s is a failure. `Device.connect` for this device fails
      * until [onResult] is called; reconnect afterwards. Progress: upload 0..95, 100 when confirmed.
-     * Requires `no.nordicsemi.android:mcumgr-ble:2.2.1` in the app ([isSmpLibraryAvailable]).
+     * Requires `no.nordicsemi.android:mcumgr-ble:2.2.2` in the app ([isSmpLibraryAvailable]).
      *
      * Connection guard:
      * - This method checks [Facade.isConnected] first.

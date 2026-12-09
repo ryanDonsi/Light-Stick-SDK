@@ -15,7 +15,7 @@ enum class OtaType(internal val code: Int) {
 
     /**
      * Relay (RL) / repeater (RP): MCUboot + SMP (protocol v2.3 §4.9). Needs
-     * `no.nordicsemi.android:mcumgr-ble:2.2.1` in the app. The image must be the signed
+     * `no.nordicsemi.android:mcumgr-ble:2.2.2` in the app. The image must be the signed
      * `zephyr.signed.bin` (not the .zip). Relay and repeater images are signed with the same key,
      * so the device does not reject the wrong one — **the app must make sure the file matches
      * the target (RL vs RP)**.

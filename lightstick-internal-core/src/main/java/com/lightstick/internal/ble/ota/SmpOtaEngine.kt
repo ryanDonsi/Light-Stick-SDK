@@ -37,7 +37,7 @@ internal fun isSmpLibraryAvailable(): Boolean = runCatching {
  * Relay (RL) / repeater (RP) firmware update over MCUboot + SMP (BLE protocol v2.3 §4.9), using
  * Nordic's `mcumgr-ble` library.
  *
- * **The app must add `no.nordicsemi.android:mcumgr-ble:2.2.1` itself** (the SDK only compiles
+ * **The app must add `no.nordicsemi.android:mcumgr-ble:2.2.2` itself** (the SDK only compiles
  * against it, see [isSmpLibraryAvailable]). This class is the only one that references the
  * library; create it only after [isSmpLibraryAvailable] returned true.
  *

@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "com.lightstick"
-version = "2.300.0"
+version = "2.300.1"
 
 androidFusedLibrary {
     namespace = "com.lightstick.sdk"
