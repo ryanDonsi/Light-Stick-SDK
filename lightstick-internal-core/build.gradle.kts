@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.lightstick"
-version = "2.200.4"
+version = "2.300.4"
 
 android {
     namespace = "com.lightstick.internal"
@@ -53,6 +53,9 @@ dependencies {
     implementation(libs.androidx.annotation)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
+    // compileOnly: the app adds mcumgr-ble itself (it embeds the SDK as an .aar file, so no transitive
+    // dependencies). Without it, only the relay/repeater SMP OTA is unavailable.
+    compileOnly(libs.mcumgr.ble)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

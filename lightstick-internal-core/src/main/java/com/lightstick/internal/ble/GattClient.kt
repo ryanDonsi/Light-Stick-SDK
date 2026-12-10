@@ -45,6 +45,11 @@ internal class GattClient(
     private val bleHandler = BleThread.handler
 
     private companion object {
+        /** LCS characteristics that carry payloads to the wands (blocked during an RF broadcast). */
+        val BLOCKABLE_LCS_CHARS = setOf(
+            UuidConstants.LCS_COLOR, UuidConstants.LCS_PAYLOAD,
+            UuidConstants.LCS_GAME_CMD, UuidConstants.LCS_CONTROL
+        )
         /** API 32 이하에서 write*()가 false를 돌려준 경우(BluetoothStatusCodes에 없는 값). */
         const val LEGACY_START_FAILED = -1
         const val BUSY_RETRY_MAX = 3
@@ -75,6 +80,16 @@ internal class GattClient(
     private val pendingEnableNotify = ConcurrentHashMap<String, (Result<Unit>) -> Unit>()
     private val pendingDescWrite = ConcurrentHashMap<String, (Result<Unit>) -> Unit>()
     private val pendingWriteAck = ConcurrentHashMap<String, (Result<Unit>) -> Unit>()
+
+    /**
+     * While true, FF01/FF02/FF03/FF0A writes are refused unless `bypassLcsBlock` is set.
+     * Set during an RF channel/PAN broadcast (v2.3 §2.7.3-4): any other payload would release
+     * the wands waiting for the button press.
+     */
+    @Volatile var blockLcsWrites: Boolean = false
+
+    /** True for a repeater (name "… RP"): FF01/FF02/FF03/FF0A writes are always refused (§2.8.3). */
+    @Volatile var repeaterLink: Boolean = false
 
     private val notificationListeners = ConcurrentHashMap<java.util.UUID, (ByteArray) -> Unit>()
 
@@ -234,11 +249,23 @@ internal class GattClient(
     }
 
     /**
+     * Returns true if the connected device exposes [serviceUuid].
+     * Safe to call from any thread; returns false if not connected or services not discovered.
+     */
+    fun hasService(serviceUuid: java.util.UUID): Boolean = gatt?.getService(serviceUuid) != null
+
+    /**
      * Returns true if the connected device exposes [charUuid] under [serviceUuid].
      * Safe to call from any thread; returns false if not connected or services not discovered.
      */
     fun hasCharacteristic(serviceUuid: java.util.UUID, charUuid: java.util.UUID): Boolean =
         gatt?.getService(serviceUuid)?.getCharacteristic(charUuid) != null
+
+    /** Discovered services and their characteristics, for diagnostics ("svc[char,char] ..."). */
+    fun serviceSummary(): String =
+        gatt?.services?.joinToString(" ") { svc ->
+            svc.uuid.toString() + svc.characteristics.joinToString(",", "[", "]") { it.uuid.toString() }
+        } ?: "(not connected)"
 
     /**
      * MTU 변경 요청 (API 21+).
@@ -337,10 +364,15 @@ internal class GattClient(
         data: ByteArray,
         writeType: Int = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
         replaceIfSameKey: Boolean = false,
-        coalesceKey: String? = null
+        coalesceKey: String? = null,
+        bypassLcsBlock: Boolean = false
     ): Boolean {
         Perms.ensureBtConnect(context)
         val g = gatt ?: return false
+        if (((blockLcsWrites && !bypassLcsBlock) || repeaterLink) && serviceUuid == UuidConstants.LCS_SERVICE && charUuid in BLOCKABLE_LCS_CHARS) {
+            Log.w("[GattClient] LCS 쓰기 차단 (${if (repeaterLink) "리피터" else "RF 설정 방송 중"}): ${charUuid.toString().takeLast(8)}")
+            return false
+        }
 
         val address = g.device.address  // ✅ 내부에서 주소 가져오기
 
@@ -707,7 +739,7 @@ internal class GattClient(
             val address = gatt.device.address
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 pendingRead.remove(address)?.invoke(
-                    Result.failure(IllegalStateException("Read failed: $status"))
+                    Result.failure(GattStatusException("Read failed: $status", status))
                 )
                 queueManager.signalComplete(address)
                 return
@@ -727,7 +759,7 @@ internal class GattClient(
             val address = gatt.device.address
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 pendingRead.remove(address)?.invoke(
-                    Result.failure(IllegalStateException("Read failed: $status"))
+                    Result.failure(GattStatusException("Read failed: $status", status))
                 )
                 queueManager.signalComplete(address)
                 return
@@ -769,7 +801,7 @@ internal class GattClient(
             // OTA 전용 ack 콜백 (writeCharacteristicAndWait 사용 시)
             pendingWriteAck.remove(address)?.invoke(
                 if (status == BluetoothGatt.GATT_SUCCESS) Result.success(Unit)
-                else Result.failure(IllegalStateException("Write failed: status=$status"))
+                else Result.failure(GattStatusException("Write failed: status=$status", status))
             )
             queueManager.signalComplete(address)
         }
@@ -840,3 +872,5 @@ internal class GattClient(
         return flags.joinToString("|")
     }
 }
+/** A GATT operation failed with an ATT/GATT [status] (e.g. 5 / 15 = authentication / encryption needed). */
+internal class GattStatusException(message: String, val status: Int) : IllegalStateException(message)

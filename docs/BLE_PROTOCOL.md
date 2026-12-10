@@ -205,8 +205,8 @@ SDK의 Kotlin API 이름/시그니처는 다루지 않으며, 오직 **서비스
 
 | 값 | 이름 | 의미 |
 |---|---|---|
-| 1 | SHOW_ENTER | 공연 모드 진입 |
-| 2 | SHOW_EXIT | 공연 모드 해제 |
+| 1 | SHOW_ENTER | 공연 모드 진입 (**v2.3: 미사용, 응원봉이 무시**) |
+| 2 | SHOW_EXIT | 공연 모드 해제 (**v2.3: 잠금 해제** — 버튼 상태 LOCKED → IDLE) |
 | 3 | PAUSE | 현재 효과를 **얼린다**(일시정지) |
 | 4 | RESUME | 얼린 효과를 **처음부터 재시작**한다 |
 | 5 | SYSTEM_OFF | 응원봉 **전원 끄기**(시스템 종료) |
@@ -221,7 +221,9 @@ SDK의 Kotlin API 이름/시그니처는 다루지 않으며, 오직 **서비스
 | RESUME | **일시정지 중일 때만** | 무시 (재생 중이면 다시 시작하지 않음) |
 | SYSTEM_OFF | **항상** (공연 모드·일시정지·게임·그룹 셋업 중에도) | 이미 꺼진 응원봉은 수신하지 못하므로 영향 없음 |
 
-**SHOW_ENTER / SHOW_EXIT**: 공연 모드 상태는 RAM에만 유지하며 재부팅하면 해제된다. 공연 모드 중에는 전원 끄기(길게 누르기)를 제외한 모든 버튼을 무시한다(게임 진행 중 게임 규칙의 버튼, 그룹 가입 대기 중 그룹 확정 버튼은 허용). 고객 요구에 따라 버튼 전원 끄기까지 막는 빌드 옵션이 있어도 SYSTEM_OFF로는 전원을 끌 수 있다. 공연 모드는 **명시적인 SHOW_ENTER로만** 진입한다. SHOW_ENTER는 LED를 바꾸지 않는다. SHOW_EXIT는 일시정지 중이었다면 해제하고 **소등**한다(일시정지가 아니면 LED 그대로).
+> **v2.3 변경**: 공연 모드(SHOW_ENTER)는 폐지되고, 응원봉(RF 모드)은 적용된 payload에 따라 버튼 상태(IDLE/LOCKED/GROUP_PENDING/GAME/RFCFG_ARMED)를 갖는다. 앱은 SHOW_ENTER를 보내지 않고 연결 직후 전체 blink를 보내며(→ LOCKED), SHOW_EXIT는 잠금 해제다. 앱(payload) 연결이 끊기면 v2.3 중계기가 10초 뒤 SHOW_EXIT를 자동 방송한다. 아래는 v2.2 설명이다.
+
+**SHOW_ENTER / SHOW_EXIT (v2.2)**: 공연 모드 상태는 RAM에만 유지하며 재부팅하면 해제된다. 공연 모드 중에는 전원 끄기(길게 누르기)를 제외한 모든 버튼을 무시한다(게임 진행 중 게임 규칙의 버튼, 그룹 가입 대기 중 그룹 확정 버튼은 허용). 고객 요구에 따라 버튼 전원 끄기까지 막는 빌드 옵션이 있어도 SYSTEM_OFF로는 전원을 끌 수 있다. 공연 모드는 **명시적인 SHOW_ENTER로만** 진입한다. SHOW_ENTER는 LED를 바꾸지 않는다. SHOW_EXIT는 일시정지 중이었다면 해제하고 **소등**한다(일시정지가 아니면 LED 그대로).
 
 **PAUSE**: 효과의 애니메이션 진행을 멈추고 지금 표시 중인 색에서 LED를 고정한다. duration 타이머도 멈춘다. 일시정지 중에도 수신은 계속한다. 재생 중인 효과가 없으면 아무 일도 없다.
 
@@ -244,7 +246,7 @@ SDK의 Kotlin API 이름/시그니처는 다루지 않으며, 오직 **서비스
 
 #### 2.7.4 SDK 동작과 한계
 
-- **API**: `Device.sendControl(cmd, groupMask)` 및 `showEnter/showExit/pauseShow/resumeShow/systemOff`. 호출마다 SDK가 effectIndex(1..255 순환)를 자동 증가시킨다. 존재 확인은 `supportsControl()`(FF0A 유무).
+- **API**: `Device.sendControl(cmd, groupMask)` 및 `showEnter/showExit/pauseShow/resumeShow/systemOff`. 호출마다 SDK가 effectIndex를 자동 증가시킨다(0..255 순환, 연결마다 무작위 시작 — v2.3 §2.7.2, 2.300.0~). 존재 확인은 `supportsControl()`(FF0A 유무).
 - **타임라인 pause/resume 연동**: `Device.pauseTimeline()`은 SDK 전송 정지와 함께 Control `PAUSE`(groupMask=0)를 보내고, `Device.resumeTimeline()`은 재전송할 프레임이 없어도 항상 `RESUME`(groupMask=0)을 먼저 보낸 뒤 필요하면 현재 프레임을 재전송한다. 타임라인 pause/resume은 **groupMask=0(모든 응원봉) 고정**이며 그룹 대상은 지정할 수 없다 — 그룹 단위 제어가 필요하면 `pauseShow(groupMask)`/`resumeShow(groupMask)`를 쓰고 프레임 전송은 앱이 관리한다. 대상은 연결된 기기 하나가 아니라 중계기/Master를 통해 도달하는 **모든 응원봉**이다. BLE 모드에서 FF09=0이어도 Control은 규격상 항상 전파되므로(§2.6) 주변 응원봉이 함께 일시정지될 수 있다 — 개인 알림용 이벤트는 `pauseTimeline` 대신 `sendEffect`를 쓴다(`sendEffect`는 Control 없이 SDK 쪽에서 타임라인을 멈춘다).
 - **RESUME 전송**: `resumeTimeline()`은 RESUME을 **1회** 보낸다(SDK 자동 재전송 없음). ACK가 없어 놓친 응원봉은 다음 Effect가 올 때까지 얼어 있을 수 있으므로, 필요하면 앱이 `resumeShow()`로 다시 보낸다(멱등 — 이미 재생 중인 응원봉은 무시). `Device.resumeShow()`/`sendControl()` 호출마다 effectIndex는 SDK가 자동 증가시킨다.
 - **호출 순서**: 응원봉이 PAUSE 중일 때 새 Effect/타임라인 프레임이 도착하면 일시정지가 해제된다. 일시정지 중에는 프레임을 보내지 말고, 일시정지 중 `sendEffect`를 보낸 경우 `resumeTimeline()`을 마지막에 호출한다(이 경우 RESUME은 응원봉이 무시하고 프레임이 재전송된다). RESUME은 효과를 **처음부터** 재시작하므로 타임라인 위치와 응원봉 애니메이션 위상은 다를 수 있다.
@@ -434,15 +436,15 @@ Android                                              응원봉
 ### 4.7 공연 제어 시퀀스 (v2.2 신규)
 
 ```
-공연 시작 전  Android ── Write FF0A (CONTROL, SHOW_ENTER,  groupMask=0, effectIndex=n)   ──▶ 중계기 ─(방송)─▶ 전체 응원봉
+연결 직후     Android ── Write FF02 (EFFECT, 전체 blink)                              ──▶ 중계기 ─(방송)─▶ 전체 응원봉 (v2.3: LOCKED, SHOW_ENTER 미사용)
 공연 중       Android ── Write FF02 (EFFECT ...) ──▶ ...
 일시정지      Android ── Write FF0A (CONTROL, PAUSE,       groupMask=0, effectIndex=n+1) ──▶ ... 현재 색에서 정지
 재개          Android ── Write FF0A (CONTROL, RESUME,      groupMask=0, effectIndex=n+2) ──▶ ... 마지막 효과를 처음부터 재시작
-공연 종료     Android ── Write FF0A (CONTROL, SHOW_EXIT,   groupMask=0, effectIndex=n+3) ──▶ ... 공연 모드 해제
+공연 종료     Android ── Write FF0A (CONTROL, SHOW_EXIT,   groupMask=0, effectIndex=n+3) ──▶ ... 잠금 해제(IDLE). 앱이 끊기면 v2.3 중계기가 자동 전송
 전원 끄기     Android ── Write FF0A (CONTROL, SYSTEM_OFF,  groupMask=0, effectIndex=n+4) ──▶ ... 응원봉 전원 꺼짐
 ```
 - 각 control 명령은 effectIndex를 새 값으로 보낸다(SDK는 자동). 직전 프레임과 20바이트가 같으면 중복으로 버려진다.
-- 중요한 명령(SHOW_ENTER/SHOW_EXIT/SYSTEM_OFF)은 새 effectIndex로 재전송할 수 있다. 명령이 멱등이므로 이미 처리한 응원봉은 영향을 받지 않는다.
+- 중요한 명령(SHOW_EXIT/SYSTEM_OFF)은 새 effectIndex로 재전송할 수 있다. 명령이 멱등이므로 이미 처리한 응원봉은 영향을 받지 않는다.
 - groupMask로 PAUSE/RESUME/SYSTEM_OFF 대상을 그룹으로 좁힐 수 있다. 미배정 응원봉은 groupMask≠0 control을 무시한다.
 - SYSTEM_OFF는 복구할 수 없으므로 앱은 사용자 확인 후에 보낸다.
 
@@ -450,7 +452,7 @@ Android                                              응원봉
 
 ## 5. 부록: 공통 규약
 
-- **Write Type**: FF01/FF02/OTA PDU는 `Write Without Response`, FF03(게임 명령), FF09(Broadcasting), FF0A(Control)는 `Write With Response(Default)`, DIS/BAS/MAC/FF05/FF06은 `Read`.
+- **Write Type**: FF01/FF02/OTA PDU는 `Write Without Response`, FF03(게임 명령), FF09(Broadcasting), FF0A(Control)는 `Write With Response(Default)`, DIS/BAS/MAC/FF06은 `Read`. LCS FF05(RF Config, v2.3)는 Read / Write With Response, 3바이트 `[channel][pan_lo][pan_hi]`(PAN 리틀 엔디언, 2026-12-10 결정), 본딩 필요.
 - **CCCD 값**: Notify 활성화 `01 00`, 비활성화 `00 00` (Indication은 `02 00`, 본 서비스들에서는 미사용).
 - **Little-Endian**: 모든 멀티바이트 정수 필드(u16/u32)는 LE.
 - **msgType의 위상**: FF02/FF03/FF04/FF0A 모든 캐릭터리스틱이 offset 0에 `msgType`을 두는 동일한 설계 원칙을 따르되, FF02는 레이아웃 A(EFFECT/GROUP_SETUP 공용), FF03/FF04는 레이아웃 B(GAME_MODE 전용), FF0A는 레이아웃 C(CONTROL 전용)를 사용한다 — A와 C는 groupMask(offset 1-4)를, B와 C는 cmdIndex 이름을 공유한다(§2.7.2).

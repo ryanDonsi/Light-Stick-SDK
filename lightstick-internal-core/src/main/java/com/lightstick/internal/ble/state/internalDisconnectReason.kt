@@ -25,6 +25,9 @@ enum class InternalDisconnectReason {
     /** GATT error occurred (status 133) */
     GATT_ERROR,
 
+    /** The phone is bonded but the device no longer has the bond (v2.3 §2.9.6). */
+    BOND_MISMATCH,
+
     /** Unknown or unspecified reason */
     UNKNOWN
 }

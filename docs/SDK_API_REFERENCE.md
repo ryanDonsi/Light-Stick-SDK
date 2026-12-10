@@ -1,4 +1,4 @@
-# Light-Stick SDK API 레퍼런스 (v2.200.4)
+# Light-Stick SDK API 레퍼런스 (v2.300.3)
 
 `com.lightstick` 패키지(모듈: `lightstick`, `lightstick-internal-core`, 배포 아티팩트: `lightstick-sdk`)가 제공하는
 **공개(public) Kotlin API**를 모두 정리한 문서. 순수 BLE 와이어 프로토콜은 [`BLE_PROTOCOL.md`](./BLE_PROTOCOL.md)를 참고.
@@ -163,8 +163,9 @@ data class Device(val mac: String, val name: String? = null, val rssi: Int? = nu
 | `getCommandQueueStats(): CommandQueueStats?` | 이 기기의 GATT 명령 큐 카운터(디버그/튜닝용). 연결되지 않았으면 `null`. 필드는 §3 `CommandQueueStats` 참고. `dropped`가 0이 아니면 큐 오버플로로 명령이 유실된 것 — `LSBluetooth.setCommandQueueSize`/`setCommandIntervalMs`를 조정. 어느 스레드에서든 호출 가능하지만 값들은 대략적으로만 일관됨 (@since 2.200.0) |
 | `resetCommandQueueStats(): Boolean` | 위 카운터를 0으로 초기화(대기 중인 명령은 그대로, `peakPending`은 현재 대기 수부터 다시 집계). 연결되지 않았으면 `false` (@since 2.200.0) |
 | `supportsControl(): Boolean` | FF0A(Control) **특성 존재 여부** 확인 (중계기 / BLE 모드 Master) |
-| `sendControl(cmd: ControlCmd, groupMask: Long = Group.ALL_SINGLE): Boolean` | FF0A Write With Response. `groupMask` 기본 0 = **모든 응원봉**, `ALL_GROUPS` = 그룹 배정된 모든 응원봉, `GRPn` OR 조합 = 해당 그룹(미배정 응원봉은 0이 아닌 마스크를 무시). effectIndex는 SDK가 호출마다 자동 증가. 연결 안 됨/FF0A 없음이면 `false` |
-| `showEnter()` / `showExit()` | `SHOW_ENTER` / `SHOW_EXIT` (groupMask=0) |
+| `sendControl(cmd: ControlCmd, groupMask: Long = Group.ALL_SINGLE): Boolean` | FF0A Write With Response. `groupMask` 기본 0 = **모든 응원봉**, `ALL_GROUPS` = 그룹 배정된 모든 응원봉, `GRPn` OR 조합 = 해당 그룹(미배정 응원봉은 0이 아닌 마스크를 무시). effectIndex는 SDK가 호출마다 자동 증가(0..255 순환, 연결마다 무작위 시작, 2.300.0~). 연결 안 됨/FF0A 없음이면 `false` |
+| `showExit()` | `SHOW_EXIT` (groupMask=0) — **잠금 해제**(v2.3: LOCKED → IDLE) |
+| ~~`showEnter()`~~ | **Deprecated(2.300.0~)** — v2.3 응원봉은 SHOW_ENTER를 무시하고 payload가 적용되면 스스로 버튼을 잠근다. v2.2 응원봉 혼재 대비로만 남김 |
 | `pauseShow(groupMask = 0)` / `resumeShow(groupMask = 0)` | `PAUSE`(현재 색에서 얼림) / `RESUME`(마지막 효과를 **처음부터** 재시작, 일시정지 중일 때만 동작) |
 | `systemOff(groupMask = 0)` | `SYSTEM_OFF` — **원격 복구 불가**(버튼으로만 켤 수 있음). 사용자 확인 UI는 **앱이 구현**, SDK는 확인하지 않음 |
 
@@ -176,8 +177,9 @@ data class Device(val mac: String, val name: String? = null, val rssi: Int? = nu
 
 | 메서드 | 설명 |
 |---|---|
-| `startOta(firmware: ByteArray, onProgress: ((Int) -> Unit)? = null, onResult: ((Result<Unit>) -> Unit)? = null): Boolean` | OTA 시작 (내부적으로 `com.lightstick.ota.OtaManager` 위임) |
-| `abortOta(): Boolean` | 진행 중인 OTA 중단 |
+| `startOta(firmware: ByteArray, onProgress: ((Int) -> Unit)? = null, onResult: ((Result<Unit>) -> Unit)? = null): Boolean` | OTA 시작 (내부적으로 `com.lightstick.ota.OtaManager` 위임). 방식은 GATT 서비스로 자동 선택(응원봉 Telink / 중계기·리피터 SMP, §8) |
+| `startOta(firmware: ByteArray, otaType: OtaType, onProgress, onResult): Boolean` | 방식 지정 (@since 2.300.0) |
+| `abortOta(): Boolean` | 진행 중인 OTA 중단. SMP 업데이트 중에는 SDK 연결이 없어도 동작 |
 
 ### 2.8 게임 모드
 
@@ -259,12 +261,12 @@ data class DeviceInfo(
     val isConnected: Boolean = false,
     val lastUpdated: Long = System.currentTimeMillis()
 ) {
-    val firmwareVersion: FirmwareVersion?                 // firmwareRevision 파싱 (v2.2 §6), 실패 시 null
+    val firmwareVersion: FirmwareVersion?                 // firmwareRevision 파싱 (v2.3 §6.5, 구형 2.2xx 포함), 실패 시 null
 }
 ```
 
-### `FirmwareVersion` (data class, `Comparable`) — v2.2 §6
-펌웨어 버전 `<메이저>.<마이너+빌드 3자리>`(예: `2.200`, `2.201`). 비교는 **숫자**(메이저 → 마이너+빌드)이며 `2.200 < 2.201 < 2.300`. `FirmwareVersion.parse(String?)`(이전 체계 `1.0.x` 등 형식이 다르면 `null`), 상수 `FirmwareVersion.PROTOCOL_2_2`(`2.200`).
+### `FirmwareVersion(major, minor, build)` (data class, `Comparable`) — v2.3 §6
+펌웨어 버전 `<메이저>.<마이너>.<빌드>`(예: `2.3.0`, `2.3.25`). 비교는 **숫자**(메이저 → 마이너 → 빌드)이며 `1.0.7 < 2.2.0(구형 2.200) < 2.2.3(구형 2.203) < 2.3.0 < 2.3.1 < 2.3.25`. `FirmwareVersion.parse(String?)`는 숫자 3개는 그대로, 숫자 2개이고 둘째가 3자리이면 구형 표기(`2.203` → 2.2.3)로 읽고 그 밖은 `null`. `toString()`은 항상 `2.2.3` 형식. 상수 `PROTOCOL_2_2`(2.2.0), `PROTOCOL_2_3`(2.3.0). **2.300.0에서 생성자가 `(major, minorBuild)` → `(major, minor, build)`로 바뀜.**
 
 ### `CommandQueueStats` (data class) — `Device.getCommandQueueStats()` 반환 (@since 2.200.0)
 ```kotlin
@@ -375,8 +377,8 @@ fun Color.toRgbBytes(): ByteArray                        // [r,g,b] 3바이트
 ### `ControlCmd` (enum, cmdIndex) — `Device.sendControl`의 명령 인자 (v2.2)
 | 값 | cmdIndex | 설명 |
 |---|---|---|
-| SHOW_ENTER | 1 | 공연 모드 진입 (LED 변화 없음) |
-| SHOW_EXIT | 2 | 공연 모드 해제 (일시정지 중이면 해제 + 소등) |
+| ~~SHOW_ENTER~~ | 1 | **Deprecated(2.300.0~)** v2.3 응원봉은 무시(v2.2 공연 모드 진입) |
+| SHOW_EXIT | 2 | **잠금 해제**(v2.3: LOCKED → IDLE, 일시정지 중이면 해제 + 소등). 앱 연결이 끊기면 v2.3 중계기가 10초 뒤 스스로 방송 |
 | PAUSE | 3 | 현재 효과를 얼림 (duration 타이머도 정지) |
 | RESUME | 4 | 얼린 효과를 처음부터 재시작 (일시정지 중일 때만) |
 | SYSTEM_OFF | 5 | 전원 끄기 — 복구 불가 |
@@ -538,7 +540,12 @@ device.playTimeline(efx.body.toFrames())
 ### `OtaManager` (object)
 | 메서드 | 설명 |
 |---|---|
-| `startOta(device: Device, firmwareBytes: ByteArray, preferredMtu: Int = 247, startOpcodes: ByteArray? = null, onProgress: (OtaProgress) -> Unit = {}, onResult: (OtaResult) -> Unit = {})` | OTA 시작. 연결 안 돼있으면 즉시 `onResult(false, ...)` |
+| `startOta(device: Device, firmwareBytes: ByteArray, preferredMtu: Int = 247, startOpcodes: ByteArray? = null, onProgress: (OtaProgress) -> Unit = {}, onResult: (OtaResult) -> Unit = {})` | OTA 시작(`OtaType.AUTO`). 연결 안 돼있으면 즉시 `onResult(false, ...)` |
+| `startOta(device, firmwareBytes, otaType: OtaType, preferredMtu, startOpcodes, onProgress, onResult)` | 방식 지정 (@since 2.300.0) |
+| `detectOtaType(device): OtaType?` | 연결된 기기의 GATT 서비스로 판별: Telink OTA 서비스 → `TELINK`, SMP 서비스 → `NORDIC_SMP`, 없으면 `null` (@since 2.300.0) |
+| `readImageVersion(firmwareBytes): FirmwareVersion?` | 중계기·리피터 이미지(MCUboot 헤더)의 버전, MCUboot 이미지가 아니면(예: 응원봉 Telink 파일) `null`. 파일 이름·기기와 대조하는 데 쓴다. mcumgr-ble 불필요 (@since 2.300.0) |
+| `isSmpLibraryAvailable(): Boolean` | 앱에 `mcumgr-ble`이 들어 있는지 (@since 2.300.0) |
+| `isSmpUpdateInProgress(device): Boolean` | 중계기·리피터 SMP 업데이트 진행 중 여부(이 동안 SDK는 그 기기와 연결돼 있지 않음) (@since 2.300.0) |
 | `abortOta(device: Device)` | 중단 (세션 없어도 안전) |
 | `state(device: Device): Flow<OtaStatus>` | 상태 Flow (hot) |
 
@@ -554,8 +561,55 @@ data class OtaResult(val ok: Boolean, val message: String? = null)  // OtaManage
 
 `Device.startOta`/`Device.abortOta`는 이 `OtaManager`를 내부적으로 호출하는 편의 래퍼.
 
+### `OtaType` (enum, @since 2.300.0)
+`AUTO`(GATT 서비스로 선택) / `TELINK`(응원봉) / `NORDIC_SMP`(중계기 RL·리피터 RP, 규격 v2.3 §4.9)
+
+### 중계기·리피터 OTA (SMP, 규격 v2.3 §4.9) — 2.300.0~
+- **앱 의존성 필수**: SDK를 .aar 파일로 넣으므로 전이 의존성이 없다. 앱 `build.gradle.kts`에 `implementation("no.nordicsemi.android:mcumgr-ble:2.2.2")`을 추가한다(없으면 SMP 업데이트만 실패하고 나머지는 동작). 2.2.2 이상이어야 SHA-512 이미지 해시(TLV 0x12, nRF54L·ED25519 서명 빌드 기본값)를 읽는다(2.2.1은 "does not have a valid mcu header"로 거부). 2.2.x는 Kotlin 2.0 stdlib(2.0.21)로 빌드된 마지막 계열이다 — 더 새 버전은 kotlin-stdlib 2.1~2.4를 끌어와 Kotlin 2.0.x 앱이 컴파일하지 못할 수 있다.
+- **파일**: 서명된 `zephyr.signed.bin`을 그대로 넘긴다(.zip 아님). MCUboot 이미지가 아니면 연결을 건드리기 전에 실패한다. 중계기·리피터 이미지는 같은 키로 서명돼 기기가 거부하지 않으므로 **RL/RP 파일 구분은 앱이 한다**(파일 이름·기기 이름 접미사).
+- **흐름**: SDK가 자기 GATT 연결을 먼저 끊고(기기는 동시 연결 1개 — 앱에는 `Disconnected(USER_REQUESTED)`가 온다) 0.5초 뒤 라이브러리가 새로 연결해 **TEST_ONLY** 모드로 업로드한다(라이브러리 기본값 CONFIRM_ONLY는 롤백이 없어 쓰지 않음). 기기가 재부팅하면 SDK가 SMP로 다시 연결해 ① 60초 안에 돌아오는지 ② slot 0이 새 이미지인지(해시, 없으면 버전 — 이전 이미지면 **롤백 실패**) ③ 펌웨어가 부팅 30초 뒤 스스로 확정해 `confirmed`가 되는지(재연결 후 90초 안)를 확인한 뒤에만 성공을 알린다.
+- **진행률**: 업로드 0~95, 확정 확인 후 100. 상태 Flow는 PREPARE → TRANSFER → VERIFY → COMPLETE.
+- 업데이트가 끝날 때까지 그 기기에 대한 `connect`는 실패한다. 끝나면 앱이 다시 연결한다. 본딩이 안 된 폰은 연결 때 페어링 팝업이 뜬다(Just Works).
+- 공연 중 업데이트 금지, 화면 꺼짐·백그라운드 전환 방지(포그라운드 서비스 등)는 앱이 맡는다(§4.9.7).
+
 ---
+
+## 8-1. RF 채널 / PAN (v2.3 §2.7, §2.9, @since 2.300.2)
+
+- `RfConfig(channel, panId = 0x0011)` — 채널 11~26, PAN 0x0000~0xFFFE(0xFFFF 금지). 앱은 PAN을 기본값으로 고정한다. `RECOMMENDED_CHANNELS` = 15, 20, 25, 26.
+- **FF05 바이트 순서: `[channel][pan_lo][pan_hi]` (PAN 리틀 엔디언)** — 2026-12-10 결정으로 ANNOUNCE 페이로드와 같다. r8 문서의 `[pan_hi][pan_lo]` 표기는 갱신 대상이다. 예: 채널 25 / PAN 0x0011 → `19 11 00`.
+
+| API | 설명 |
+|---|---|
+| `Device.kind: DeviceKind` | 이름 접미사로 판별(§2.8.1): `… RL` RELAY, `… RP` REPEATER, `…GL`/`…LS` WAND, 그 밖 UNKNOWN (@since 2.300.3) |
+| `Device.isRfConfigSupported()` | LCS 아래 FF05가 있는가 (중계기·리피터, v2.3 응원봉 BLE 모드) |
+| `Device.canWriteRfConfig()` | FF05가 있고, 응원봉이면 펌웨어 2.3.0 이상(버전을 모르면 허용). 2.2 응원봉의 FF05는 읽기 전용 (@since 2.300.3) |
+| `Device.readRfConfig { Result<RfConfig> }` | FF05 읽기. **본딩 필요** — 기기가 ATT 0x05/0x0F(또는 0x89)로 거부하면 SDK가 페어링(시스템 창이 뜰 수 있음)을 기다린 뒤(최대 30초) 1회 재시도한다(2.300.3~) |
+| `Device.writeRfConfig(config) { Result<RfConfig> }` | FF05 쓰기(Write With Response) 후 다시 읽어 같을 때만 성공. 중계기·리피터는 즉시 적용(BLE 연결 유지), 응원봉은 다음 RF 모드 부팅 때 적용. 방송 중에는 `BROADCASTING`, 2.3.0 미만 응원봉은 `FIRMWARE_TOO_OLD`로 거부. 페어링 재시도는 읽기와 같다 |
+| `Device.startRfConfigBroadcast(config, windowMs = 60000, periodMs = 500) { RfBroadcastStatus }` | **중계기**에 FF0A cmdIndex 6(RF_CONFIG_ANNOUNCE)을 500ms마다 보낸다. sessionId는 방송마다 하나(앱 저장값 +1, 255 다음 1, 없으면 무작위), effectIndex는 프레임마다 +1. **방송 동안 이 기기로 가는 FF01/FF02/FF03/FF0A 전송은 모두 거부**되고, 재생 중인 타임라인·이펙트는 멈춘다 |
+| `Device.finishRfConfigBroadcast()` | 정상 종료: ANNOUNCE 중지(CANCEL은 보내지 않음 — 안 누른 응원봉은 5초 뒤 스스로 대기 해제)하고 다른 전송 차단을 푼다 → FINISHED. 방송 창이 끝나도 같다(→ TIMED_OUT). **중계기 FF05는 바꾸지 않는다** — 앱이 운영자에게 이어서 할지 물은 뒤 `writeRfConfig`로 바꾼다 |
+| `Device.cancelRfConfigBroadcast()` | 중단: RF_CONFIG_CANCEL(cmdIndex 7)을 150ms 간격 3회 → 대기 중인 응원봉이 바로 원래대로. 중계기 채널은 그대로 |
+| `Device.sendRfConfigConfirmEffect()` | 도달 확인 Effect(`RF_CONFIRM_EFFECT`: 흰색 blink 200ms 주기, 1초 뒤 꺼짐). 자동으로 보내지 않는다 — 앱이 운영자에게 물어본 뒤 호출. 방송 중이면 `false` (@since 2.300.3) |
+| `Device.isRfConfigBroadcasting()` | 방송 중인가 |
+
+`RfBroadcastStatus.State`: RUNNING(전송마다) → FINISHED / TIMED_OUT(`endedNormally`, 중계기는 그대로) 또는 FAILED(연결 끊김, `error`). 취소는 RUNNING → CANCELLED. `RfBroadcastStatus.target` = 방송한 채널/PAN.
+
+`RfConfigException.error`: NOT_CONNECTED, NOT_SUPPORTED, INVALID_VALUE(0x0D/0x13), VERIFY_MISMATCH, BROADCASTING, **PAIRING_FAILED**(페어링 거부·시간 초과 또는 페어링 후에도 거부 — 페어링 요청을 수락하고 다시 시도하라고 안내), **BOND_MISMATCH**(폰은 본딩돼 있는데 기기 쪽 본딩이 지워짐 — "휴대폰 블루투스 설정에서 기기 삭제 후 다시 연결", Android는 `Device.unbond()`도 가능, §2.9.6), FIRMWARE_TOO_OLD, OTHER. PAIRING_REQUIRED는 2.300.3부터 반환하지 않는다.
+
+**본딩 불일치(§2.9.6, 2.300.3~)**: 연결을 시작할 때 폰이 본딩돼 있었는데 연결이 인증 실패(HCI 0x05/0x06)로 끊기거나 본딩이 사라지면 `ConnectionState.Disconnected(reason = BOND_MISMATCH)`, 연결 중 실패였다면 `connect`의 `onFailed`에 `BondMismatchException`.
+
+**리피터(§2.8.3, 2.300.3~)**: 이름이 `RP`로 끝나는 기기에는 FF01/FF02/FF03/FF0A 쓰기를 SDK가 거부(`false`)한다. 리피터 연결은 FF05와 OTA용. 방송(`startRfConfigBroadcast`)도 거부. 앱 스캔 필터에 `addName("RP", ENDS_WITH)`를 넣어야 목록에 나온다(LCS UUID를 광고하지 않음).
+
+권장 순서(§2.7.7): 방송 시작 → 운영자가 응원봉 버튼을 눌러 확정 → `finishRfConfigBroadcast()` → 운영자에게 "이어서 중계기 변경·확인 신호를 보낼까요?"를 물은 뒤 `writeRfConfig(config)`(중계기) → `sendRfConfigConfirmEffect()`(흰색 1초) → 리피터는 따로 FF05 변경(안내).
 
 ## 9. 버전
 
-`lightstick` / `lightstick-internal-core` / `lightstick-sdk` 세 모듈 모두 `group="com.lightstick"`, `version="2.200.4"`으로 통일 배포.
+`lightstick` / `lightstick-internal-core` / `lightstick-sdk` 세 모듈 모두 `group="com.lightstick"`, `version="2.300.4"`으로 통일 배포.
+
+**버전 형식**: 펌웨어가 `M.m.b`(규격 v2.3 §6)이면 SDK는 `M.mbb.B` — 앞 두 자리는 대응하는 프로토콜/펌웨어, 마지막 `B`는 SDK 빌드. 규격서 외 사유로 SDK를 고치면 `B`를 1 올린다.
+
+| SDK | 내용 |
+|---|---|
+| 2.300.4 | 방송 "완료"·창 만료 때 중계기 FF05를 자동으로 바꾸지 않음(`APPLYING_RELAY`·`relayApplied` 제거, `endedNormally` 추가) — 앱이 이어서 할지 물은 뒤 `writeRfConfig` + `sendRfConfigConfirmEffect` |
+| 2.300.3 | RF 채널 마무리: FF05 자동 페어링·1회 재시도(`PAIRING_FAILED` / `BOND_MISMATCH`), 방송 종료·창 만료는 ANNOUNCE만 멈춤(중계기 변경은 앱이 물은 뒤 `writeRfConfig`, `State.endedNormally`, CANCEL은 취소 때만), 2.3.0 미만 응원봉 FF05 쓰기 거부(`canWriteRfConfig`, `FIRMWARE_TOO_OLD`), 본딩 불일치(`DisconnectReason.BOND_MISMATCH`, `BondMismatchException`), `DeviceKind`·리피터 쓰기 차단, 확인 Effect `sendRfConfigConfirmEffect()` |
+| 2.300.0 | 프로토콜 v2.3 r8 대응: `FirmwareVersion` 3자리(구형 2.2xx 포함), `SHOW_ENTER` deprecated, Control effectIndex 0..255 순환·연결마다 무작위 시작, 중계기·리피터 SMP OTA(`OtaType`) |

@@ -5,6 +5,7 @@ import androidx.annotation.MainThread
 import androidx.annotation.RequiresPermission
 import com.lightstick.MainThreadCallbacks
 import com.lightstick.device.Device
+import com.lightstick.device.FirmwareVersion
 import com.lightstick.internal.api.Facade
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -62,8 +63,18 @@ object OtaManager {
     /**
      * Starts OTA on the given [device] with in-memory [firmwareBytes].
      *
-     * The internal Facade handles segmentation, MTU negotiation, enable-notify (CCCD),
-     * and write queueing according to the Telink OTA sequence.
+     * **Wands ([OtaType.TELINK])**: the internal Facade handles segmentation, MTU negotiation,
+     * enable-notify (CCCD) and write queueing according to the Telink OTA sequence.
+     *
+     * **Relays / repeaters ([OtaType.NORDIC_SMP], protocol v2.3 §4.9)**: the SDK first closes its
+     * own connection to [device] (the device accepts one BLE connection) — the app sees a
+     * `Disconnected(USER_REQUESTED)` — and Nordic's mcumgr library connects, uploads in TEST_ONLY
+     * mode and asks the device to reboot. The SDK then reconnects through SMP and reports success
+     * only once slot 0 runs the new image **and** the firmware has confirmed it (~30 s after
+     * boot); a device that comes back with the old image (rollback), does not come back within
+     * 60 s, or does not confirm within 90 s is a failure. `Device.connect` for this device fails
+     * until [onResult] is called; reconnect afterwards. Progress: upload 0..95, 100 when confirmed.
+     * Requires `no.nordicsemi.android:mcumgr-ble:2.2.2` in the app ([isSmpLibraryAvailable]).
      *
      * Connection guard:
      * - This method checks [Facade.isConnected] first.
@@ -91,6 +102,23 @@ object OtaManager {
         startOpcodes: ByteArray? = null,
         onProgress: (OtaProgress) -> Unit = {},
         onResult: (OtaResult) -> Unit = {}
+    ) = startOta(device, firmwareBytes, OtaType.AUTO, preferredMtu, startOpcodes, onProgress, onResult)
+
+    /**
+     * [startOta] with an explicit [otaType] ([OtaType.AUTO] = pick from GATT services).
+     * @since 2.300.0
+     */
+    @JvmStatic
+    @MainThread
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun startOta(
+        device: Device,
+        firmwareBytes: ByteArray,
+        otaType: OtaType,
+        preferredMtu: Int = 247,
+        startOpcodes: ByteArray? = null,
+        onProgress: (OtaProgress) -> Unit = {},
+        onResult: (OtaResult) -> Unit = {}
     ) {
         // Fast connection guard for better UX
         if (!Facade.isConnected(device.mac)) {
@@ -104,6 +132,7 @@ object OtaManager {
             firmware = firmwareBytes,
             preferredMtu = preferredMtu,
             startOpcodes = startOpcodes,
+            otaType = otaType.code,
             onProgress = { pct -> MainThreadCallbacks.run { onProgress(OtaProgress(pct)) } },
             onResult = { result ->
                 val r = result.fold({ OtaResult(true, null) }, { e -> OtaResult(false, e.message) })
@@ -111,6 +140,31 @@ object OtaManager {
             }
         )
     }
+
+    /**
+     * OTA type of a connected [device] from its GATT services, or `null` if not connected / no
+     * OTA service. @since 2.300.0
+     */
+    @JvmStatic
+    fun detectOtaType(device: Device): OtaType? = OtaType.fromCode(Facade.detectOtaType(device.mac))
+
+    /**
+     * Version in the MCUboot header of a relay / repeater image (`zephyr.signed.bin`), e.g. 2.3.1,
+     * or `null` if [firmwareBytes] is not an MCUboot image (e.g. a Telink wand image). Lets the app
+     * check the file against its name / the device before starting. Does not need mcumgr-ble.
+     * @since 2.300.0
+     */
+    @JvmStatic
+    fun readImageVersion(firmwareBytes: ByteArray): FirmwareVersion? =
+        Facade.readSmpImageVersion(firmwareBytes)?.let { (major, minor, revision) -> FirmwareVersion(major, minor, revision) }
+
+    /** True if the app ships `no.nordicsemi.android:mcumgr-ble` (needed for [OtaType.NORDIC_SMP]). @since 2.300.0 */
+    @JvmStatic
+    fun isSmpLibraryAvailable(): Boolean = Facade.isSmpOtaLibraryAvailable()
+
+    /** True while a relay / repeater SMP update runs on [device] (the SDK is disconnected meanwhile). @since 2.300.0 */
+    @JvmStatic
+    fun isSmpUpdateInProgress(device: Device): Boolean = Facade.isSmpOtaInProgress(device.mac)
 
     /**
      * Aborts an ongoing OTA session on [device], if any.

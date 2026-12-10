@@ -40,6 +40,6 @@ data class DeviceInfo(
     val isConnected: Boolean = false,
     val lastUpdated: Long = System.currentTimeMillis()
 ) {
-    /** [firmwareRevision] parsed per BLE protocol v2.2 §6 (numeric-comparable), or `null` if absent/unparseable. */
+    /** [firmwareRevision] parsed per BLE protocol v2.3 §6.5 (numeric-comparable, legacy `2.2xx` included), or `null` if absent/unparseable. */
     val firmwareVersion: FirmwareVersion? get() = FirmwareVersion.parse(firmwareRevision)
 }
