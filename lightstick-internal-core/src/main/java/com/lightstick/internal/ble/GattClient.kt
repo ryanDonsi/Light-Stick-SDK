@@ -88,6 +88,9 @@ internal class GattClient(
      */
     @Volatile var blockLcsWrites: Boolean = false
 
+    /** True for a repeater (name "… RP"): FF01/FF02/FF03/FF0A writes are always refused (§2.8.3). */
+    @Volatile var repeaterLink: Boolean = false
+
     private val notificationListeners = ConcurrentHashMap<java.util.UUID, (ByteArray) -> Unit>()
 
     private val connectTimeouts = ConcurrentHashMap<String, Runnable>()
@@ -366,8 +369,8 @@ internal class GattClient(
     ): Boolean {
         Perms.ensureBtConnect(context)
         val g = gatt ?: return false
-        if (blockLcsWrites && !bypassLcsBlock && serviceUuid == UuidConstants.LCS_SERVICE && charUuid in BLOCKABLE_LCS_CHARS) {
-            Log.w("[GattClient] RF 설정 방송 중 — LCS 쓰기 차단: ${charUuid.toString().takeLast(8)}")
+        if (((blockLcsWrites && !bypassLcsBlock) || repeaterLink) && serviceUuid == UuidConstants.LCS_SERVICE && charUuid in BLOCKABLE_LCS_CHARS) {
+            Log.w("[GattClient] LCS 쓰기 차단 (${if (repeaterLink) "리피터" else "RF 설정 방송 중"}): ${charUuid.toString().takeLast(8)}")
             return false
         }
 

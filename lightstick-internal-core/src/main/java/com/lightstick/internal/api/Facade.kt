@@ -40,6 +40,7 @@ import com.lightstick.internal.ble.DeviceFilter
 import android.bluetooth.BluetoothManager
 import com.lightstick.internal.ble.state.InternalDeviceStateEvent
 import kotlinx.coroutines.flow.SharedFlow
+import kotlin.coroutines.resume
 
 /**
  * 내부 Facade.
@@ -418,6 +419,9 @@ object Facade {
 
 
         val gatt = GattClient(appContext, { commandIntervalMs }, { commandQueueSize })
+        // §2.8.3: repeaters ignore FF01~FF03/FF0A; the SDK does not send them there.
+        gatt.repeaterLink = isRepeaterName(lastSeenName[mac])
+        bondedAtConnect[mac] = bondState(mac) == android.bluetooth.BluetoothDevice.BOND_BONDED
         val pending = PendingConnection(gatt).also { it.waiters += onConnected to onFailed }
         connecting[mac] = pending
 
@@ -429,7 +433,8 @@ object Facade {
                     // connectedDevices() to return null RSSI in the app's first callback.
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
-                    val reason = parseDisconnectReason(gattStatus)
+                    val reason = if (looksLikeBondMismatch(address, gattStatus)) InternalDisconnectReason.BOND_MISMATCH
+                        else parseDisconnectReason(gattStatus)
                     deviceStateManager.updateConnectionState(
                         address,
                         InternalConnectionState.Disconnected(reason)
@@ -509,15 +514,23 @@ object Facade {
 
                 // Already cancelled by disconnect(): its waiters were failed there.
                 if (connecting.remove(mac, pending)) {
+                    val mismatch = looksLikeBondMismatch(mac, -1)
                     deviceStateManager.updateConnectionState(
                         mac,
-                        InternalConnectionState.Disconnected(InternalDisconnectReason.GATT_ERROR)
+                        InternalConnectionState.Disconnected(
+                            if (mismatch) InternalDisconnectReason.BOND_MISMATCH else InternalDisconnectReason.GATT_ERROR
+                        )
                     )
-                    pending.waiters.forEach { (_, fail) -> fail(t) }
+                    val error = if (mismatch) BondMismatchFailure(mac, t) else t
+                    pending.waiters.forEach { (_, fail) -> fail(error) }
                 }
             }
         )
     }
+
+    /** Device kind by name suffix (§2.8.1): a repeater's name ends with "RP". */
+    @JvmStatic
+    fun isRepeaterName(name: String?): Boolean = name?.trim()?.uppercase()?.endsWith("RP") == true
 
     private fun parseDisconnectReason(gattStatus: Int): InternalDisconnectReason {
         return when (gattStatus) {
@@ -1073,33 +1086,52 @@ object Facade {
 
     const val RF_ERR_OTHER = 0
     const val RF_ERR_NOT_SUPPORTED = 1
+    /** No longer returned since 2.300.3: the SDK pairs and retries itself (→ PAIRING_FAILED / BOND_MISMATCH). */
     const val RF_ERR_PAIRING_REQUIRED = 2
     const val RF_ERR_INVALID_VALUE = 3
     const val RF_ERR_VERIFY_MISMATCH = 4
     const val RF_ERR_NOT_CONNECTED = 5
     const val RF_ERR_BROADCASTING = 6
+    /** Pairing was rejected, timed out, or FF05 was still refused after pairing. */
+    const val RF_ERR_PAIRING_FAILED = 7
+    /** The phone holds a bond the device no longer has (device erased its bonds, §2.9.6). */
+    const val RF_ERR_BOND_MISMATCH = 8
 
     /** Failure of an FF05 read / write. [code] is one of the RF_ERR_* constants. */
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     class RfConfigFailure(val code: Int, message: String, cause: Throwable? = null) : Exception(message, cause)
 
+    // Broadcast states. Values are the ordinals of the public RfBroadcastStatus.State.
     const val RF_BCAST_RUNNING = 0
+    /** Operator finished; the relay's FF05 was written and verified. */
     const val RF_BCAST_FINISHED = 1
     const val RF_BCAST_CANCELLED = 2
+    /** Window elapsed; the relay's FF05 was written and verified. */
     const val RF_BCAST_TIMED_OUT = 3
     const val RF_BCAST_FAILED = 4
+    /** ANNOUNCE stopped; writing the relay's FF05 (pairing first if needed). */
+    const val RF_BCAST_APPLYING_RELAY = 5
 
     private const val RF_PREFS = "lightstick_sdk"
     private const val RF_PREF_SESSION = "rf_broadcast_session"
     private const val RF_CANCEL_REPEAT = 3
     private const val RF_CANCEL_INTERVAL_MS = 150L
+    private const val BOND_WAIT_TIMEOUT_MS = 30_000L
+    private const val BOND_POLL_MS = 300L
+    /** Time for the link to become encrypted after bonding before FF05 is tried again. */
+    private const val RF_RETRY_AFTER_BOND_MS = 1_000L
 
+    /** (state, sessionId, remainingMs, sentCount, errorCode) — errorCode is an RF_ERR_* for FAILED, else -1. */
     private class RfBroadcast(
         val sessionId: Int,
-        val onUpdate: (state: Int, sessionId: Int, remainingMs: Long, sentCount: Int) -> Unit
+        val channel: Int,
+        val panId: Int,
+        val onUpdate: (state: Int, sessionId: Int, remainingMs: Long, sentCount: Int, errorCode: Int) -> Unit
     ) {
         @Volatile var job: kotlinx.coroutines.Job? = null
         @Volatile var sent: Int = 0
+        /** Set once ANNOUNCE has stopped (finish / timeout / cancel / failure). */
+        val stopping = java.util.concurrent.atomic.AtomicBoolean(false)
         val ended = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 
@@ -1109,13 +1141,13 @@ object Facade {
     fun isRfConfigSupported(mac: String): Boolean =
         sessions[mac]?.gatt?.hasCharacteristic(UuidConstants.LCS_SERVICE, UuidConstants.LCS_RF_CONFIG) == true
 
-    /** True while an RF_CONFIG_ANNOUNCE broadcast runs through [mac]. */
+    /** True while an RF broadcast runs through [mac], including the relay FF05 step after it. */
     fun isRfConfigBroadcasting(mac: String): Boolean = rfBroadcasts.containsKey(mac)
 
     private fun rfFailure(t: Throwable): RfConfigFailure = when {
         t is RfConfigFailure -> t
         t is GattStatusException && t.status in RF_PAIRING_STATUSES ->
-            RfConfigFailure(RF_ERR_PAIRING_REQUIRED, "Pairing (bonding) required for FF05: status ${t.status}", t)
+            RfConfigFailure(RF_ERR_PAIRING_FAILED, "FF05 needs an encrypted link: status ${t.status}", t)
         t is GattStatusException && t.status in RF_INVALID_STATUSES ->
             RfConfigFailure(RF_ERR_INVALID_VALUE, "Device rejected the value: status ${t.status}", t)
         else -> RfConfigFailure(RF_ERR_OTHER, t.message ?: t.javaClass.simpleName, t)
@@ -1126,31 +1158,124 @@ object Facade {
     // ATT 0x0D Invalid Attribute Value Length, 0x13 Value Not Allowed
     private val RF_INVALID_STATUSES = setOf(0x0D, 0x13)
 
-    /** Reads FF05 → (channel, panId). Failures are [RfConfigFailure]. */
-    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    fun readRfConfig(mac: String, onResult: (Result<Pair<Int, Int>>) -> Unit) {
-        requireInit()
-        val s = sessions[mac]
-        if (s == null || !isConnected(mac)) {
-            onResult(Result.failure(RfConfigFailure(RF_ERR_NOT_CONNECTED, "Not connected: $mac"))); return
+    private fun isPairingError(t: Throwable?): Boolean = t is GattStatusException && t.status in RF_PAIRING_STATUSES
+
+    @SuppressLint("MissingPermission")
+    private fun bondState(mac: String): Int =
+        runCatching {
+            (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+                .getRemoteDevice(mac).bondState
+        }.getOrDefault(android.bluetooth.BluetoothDevice.BOND_NONE)
+
+    /**
+     * Makes sure [mac] is bonded: creates the bond if none exists (the OS often has started pairing
+     * by itself after ATT 0x05/0x0F) and waits up to [BOND_WAIT_TIMEOUT_MS] for BOND_BONDED.
+     * Returns false when pairing was rejected / failed (BONDING → NONE) or timed out.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun awaitBonded(mac: String): Boolean {
+        val device = runCatching {
+            (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter.getRemoteDevice(mac)
+        }.getOrNull() ?: return false
+        if (device.bondState == android.bluetooth.BluetoothDevice.BOND_BONDED) return true
+        if (device.bondState == android.bluetooth.BluetoothDevice.BOND_NONE) runCatching { device.createBond() }
+        var sawBonding = false
+        val deadline = android.os.SystemClock.elapsedRealtime() + BOND_WAIT_TIMEOUT_MS
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            when (device.bondState) {
+                android.bluetooth.BluetoothDevice.BOND_BONDED -> return true
+                android.bluetooth.BluetoothDevice.BOND_BONDING -> sawBonding = true
+                else -> if (sawBonding) return false
+            }
+            delay(BOND_POLL_MS)
         }
-        if (!isRfConfigSupported(mac)) {
-            onResult(Result.failure(RfConfigFailure(RF_ERR_NOT_SUPPORTED, "FF05 RF Config not found on $mac"))); return
-        }
-        s.gatt.readCharacteristic(UuidConstants.LCS_SERVICE, UuidConstants.LCS_RF_CONFIG) { r ->
-            onResult(r.fold(
-                onSuccess = { bytes ->
-                    RfConfigCodec.decode(bytes)?.let { Result.success(it) }
-                        ?: Result.failure(RfConfigFailure(RF_ERR_OTHER, "Unexpected FF05 length ${bytes.size}"))
-                },
-                onFailure = { Result.failure(rfFailure(it)) }
-            ))
-        }
+        return false
     }
 
     /**
-     * Writes FF05 (Write With Response), then reads it back — the read-back is the success test
-     * (§2.9.2). Result is the value read back. Refused while a broadcast runs through [mac].
+     * Runs an FF05 access; on ATT 0x05/0x0F (or GATT_AUTH_FAIL) bonds and retries once (§2.9.2).
+     * A device the phone was already bonded with that still refuses — or whose bond disappears
+     * during pairing — is reported as BOND_MISMATCH (§2.9.6).
+     */
+    private suspend fun <T> withRfPairing(mac: String, op: suspend () -> Result<T>): Result<T> {
+        val first = op()
+        val e = first.exceptionOrNull() ?: return first
+        if (!isPairingError(e)) return Result.failure(rfFailure(e))
+        val wasBonded = bondState(mac) == android.bluetooth.BluetoothDevice.BOND_BONDED
+        Log.w("Facade", "FF05 $mac needs pairing (${e.message}), bonded=$wasBonded — pairing and retrying")
+        if (!awaitBonded(mac)) {
+            val code = if (wasBonded) RF_ERR_BOND_MISMATCH else RF_ERR_PAIRING_FAILED
+            return Result.failure(RfConfigFailure(code, "Pairing failed for FF05 on $mac", e))
+        }
+        delay(RF_RETRY_AFTER_BOND_MS)
+        val second = op()
+        val e2 = second.exceptionOrNull() ?: return second
+        if (!isPairingError(e2)) return Result.failure(rfFailure(e2))
+        val code = if (wasBonded) RF_ERR_BOND_MISMATCH else RF_ERR_PAIRING_FAILED
+        return Result.failure(RfConfigFailure(code, "FF05 still refused after pairing on $mac: ${e2.message}", e2))
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun rfReadOnce(s: Session): Result<Pair<Int, Int>> =
+        kotlinx.coroutines.suspendCancellableCoroutine { c ->
+            s.gatt.readCharacteristic(UuidConstants.LCS_SERVICE, UuidConstants.LCS_RF_CONFIG) { r ->
+                val mapped = r.fold(
+                    onSuccess = { bytes ->
+                        RfConfigCodec.decode(bytes)?.let { Result.success(it) }
+                            ?: Result.failure(RfConfigFailure(RF_ERR_OTHER, "Unexpected FF05 length ${bytes.size}"))
+                    },
+                    onFailure = { Result.failure(it) }
+                )
+                if (c.isActive) c.resume(mapped)
+            }
+        }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun rfWriteOnce(s: Session, value: ByteArray): Result<Unit> =
+        kotlinx.coroutines.suspendCancellableCoroutine { c ->
+            s.gatt.writeCharacteristicAndWait(
+                UuidConstants.LCS_SERVICE, UuidConstants.LCS_RF_CONFIG, value,
+                android.bluetooth.BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            ) { r -> if (c.isActive) c.resume(r) }
+        }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun rfRead(mac: String, s: Session): Result<Pair<Int, Int>> = withRfPairing(mac) { rfReadOnce(s) }
+
+    /** FF05 write (pairing if needed) followed by a read-back — the read-back decides success (§2.9.2). */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun rfWriteVerified(mac: String, s: Session, channel: Int, panId: Int): Result<Pair<Int, Int>> {
+        val value = RfConfigCodec.encode(channel, panId)
+        Log.i("Facade", "FF05 write $mac ch=$channel pan=0x${"%04X".format(panId)}")
+        withRfPairing(mac) { rfWriteOnce(s, value) }.onFailure { return Result.failure(it) }
+        val got = rfRead(mac, s).getOrElse { return Result.failure(it) }
+        return if (got == (channel to panId)) Result.success(got)
+        else Result.failure(RfConfigFailure(RF_ERR_VERIFY_MISMATCH,
+            "Read back ch=${got.first} pan=0x${"%04X".format(got.second)} differs from written value"))
+    }
+
+    private fun rfSessionOrFailure(mac: String): Result<Session> {
+        val s = sessions[mac]
+        if (s == null || !isConnected(mac)) return Result.failure(RfConfigFailure(RF_ERR_NOT_CONNECTED, "Not connected: $mac"))
+        if (!isRfConfigSupported(mac)) return Result.failure(RfConfigFailure(RF_ERR_NOT_SUPPORTED, "FF05 RF Config not found on $mac"))
+        return Result.success(s)
+    }
+
+    /**
+     * Reads FF05 → (channel, panId). If the link must be encrypted the SDK pairs and retries
+     * once. Failures are [RfConfigFailure].
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun readRfConfig(mac: String, onResult: (Result<Pair<Int, Int>>) -> Unit) {
+        requireInit()
+        val s = rfSessionOrFailure(mac).getOrElse { onResult(Result.failure(it)); return }
+        scope.launch { onResult(runCatching { rfRead(mac, s) }.getOrElse { Result.failure(rfFailure(it)) }) }
+    }
+
+    /**
+     * Writes FF05 (Write With Response, pairing first if needed), then reads it back — the
+     * read-back is the success test (§2.9.2). Result is the value read back. Refused while a
+     * broadcast runs through [mac].
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun writeRfConfig(mac: String, channel: Int, panId: Int, onResult: (Result<Pair<Int, Int>>) -> Unit) {
@@ -1158,33 +1283,12 @@ object Facade {
         if (!RfConfigCodec.isValid(channel, panId)) {
             onResult(Result.failure(RfConfigFailure(RF_ERR_INVALID_VALUE, "channel 11..26, panId 0..0xFFFE"))); return
         }
-        val s = sessions[mac]
-        if (s == null || !isConnected(mac)) {
-            onResult(Result.failure(RfConfigFailure(RF_ERR_NOT_CONNECTED, "Not connected: $mac"))); return
-        }
-        if (!isRfConfigSupported(mac)) {
-            onResult(Result.failure(RfConfigFailure(RF_ERR_NOT_SUPPORTED, "FF05 RF Config not found on $mac"))); return
-        }
+        val s = rfSessionOrFailure(mac).getOrElse { onResult(Result.failure(it)); return }
         if (isRfConfigBroadcasting(mac)) {
             onResult(Result.failure(RfConfigFailure(RF_ERR_BROADCASTING, "Finish the RF broadcast first"))); return
         }
-        val value = RfConfigCodec.encode(channel, panId)
-        Log.i("Facade", "FF05 write $mac ch=$channel pan=0x${"%04X".format(panId)}")
-        s.gatt.writeCharacteristicAndWait(
-            UuidConstants.LCS_SERVICE, UuidConstants.LCS_RF_CONFIG, value,
-            android.bluetooth.BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        ) { w ->
-            w.onFailure { onResult(Result.failure(rfFailure(it))); return@writeCharacteristicAndWait }
-            readRfConfig(mac) { r ->
-                onResult(r.fold(
-                    onSuccess = { got ->
-                        if (got == (channel to panId)) Result.success(got)
-                        else Result.failure(RfConfigFailure(RF_ERR_VERIFY_MISMATCH,
-                            "Read back ch=${got.first} pan=0x${"%04X".format(got.second)} differs from written value"))
-                    },
-                    onFailure = { Result.failure(it) }
-                ))
-            }
+        scope.launch {
+            onResult(runCatching { rfWriteVerified(mac, s, channel, panId) }.getOrElse { Result.failure(rfFailure(it)) })
         }
     }
 
@@ -1192,8 +1296,11 @@ object Facade {
      * Starts an RF_CONFIG_ANNOUNCE broadcast through relay [mac] (v2.3 §2.7.3): one sessionId,
      * a new effectIndex every [periodMs], for [windowMs]. Meanwhile every other FF01/FF02/FF03/FF0A
      * write to [mac] is refused and a running timeline / effect sequence is stopped.
-     * [onUpdate] gets RUNNING after each announce and one final FINISHED / CANCELLED / TIMED_OUT /
-     * FAILED. Returns the sessionId, or 0 if it could not start.
+     *
+     * The end is handled here (§2.7.7): on [finishRfConfigBroadcast] or when the window elapses
+     * ANNOUNCE stops and the relay's own FF05 is written and verified (APPLYING_RELAY → FINISHED /
+     * TIMED_OUT, or FAILED with an RF_ERR_* code). CANCEL is sent only by [cancelRfConfigBroadcast].
+     * Returns the sessionId, or 0 if it could not start.
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun startRfConfigBroadcast(
@@ -1202,19 +1309,20 @@ object Facade {
         panId: Int,
         windowMs: Long,
         periodMs: Long,
-        onUpdate: (state: Int, sessionId: Int, remainingMs: Long, sentCount: Int) -> Unit
+        onUpdate: (state: Int, sessionId: Int, remainingMs: Long, sentCount: Int, errorCode: Int) -> Unit
     ): Int {
         requireInit()
         require(windowMs > 0 && periodMs > 0) { "windowMs and periodMs must be > 0" }
         RfConfigCodec.requireValid(channel, panId)
         val s = sessions[mac] ?: return 0
-        if (!isConnected(mac) || !s.control.isControlSupported() || rfBroadcasts.containsKey(mac)) return 0
+        if (!isConnected(mac) || !s.control.isControlSupported() || !isRfConfigSupported(mac) ||
+            s.gatt.repeaterLink || rfBroadcasts.containsKey(mac)) return 0
 
         val prefs = appContext.getSharedPreferences(RF_PREFS, Context.MODE_PRIVATE)
         val sessionId = ControlFrame.nextSessionId(prefs.getInt(RF_PREF_SESSION, 0).takeIf { it in 1..255 })
         prefs.edit().putInt(RF_PREF_SESSION, sessionId).apply()
 
-        val b = RfBroadcast(sessionId, onUpdate)
+        val b = RfBroadcast(sessionId, channel, panId, onUpdate)
         rfBroadcasts[mac] = b
         // Stop anything that would release the waiting wands, then block further payloads.
         runCatching { s.led.stopTimeline() }
@@ -1225,30 +1333,65 @@ object Facade {
 
         b.job = scope.launch {
             val startedAt = android.os.SystemClock.elapsedRealtime()
-            while (true) {
+            while (!b.stopping.get()) {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
-                if (elapsed >= windowMs) { endRfBroadcast(mac, b, RF_BCAST_TIMED_OUT); return@launch }
-                if (!isConnected(mac)) { endRfBroadcast(mac, b, RF_BCAST_FAILED); return@launch }
+                if (elapsed >= windowMs) {
+                    if (b.stopping.compareAndSet(false, true)) applyRelayRfConfig(mac, b, RF_BCAST_TIMED_OUT)
+                    return@launch
+                }
+                if (!isConnected(mac)) {
+                    if (b.stopping.compareAndSet(false, true)) endRfBroadcast(mac, b, RF_BCAST_FAILED, RF_ERR_NOT_CONNECTED)
+                    return@launch
+                }
                 if (s.control.sendRfAnnounce(channel, panId, sessionId)) b.sent++
-                if (!b.ended.get()) runCatching { onUpdate(RF_BCAST_RUNNING, sessionId, windowMs - elapsed, b.sent) }
+                if (!b.stopping.get()) runCatching { onUpdate(RF_BCAST_RUNNING, sessionId, windowMs - elapsed, b.sent, -1) }
                 delay(periodMs)
             }
         }
         return sessionId
     }
 
-    /** Normal end (§2.7.3-5): stops sending ANNOUNCE. Wands release by themselves 5 s later. */
+    /**
+     * Normal end (§2.7.7 step 4-6): stops ANNOUNCE (no CANCEL — wands release by themselves 5 s
+     * later), then writes and verifies the relay's FF05 with the broadcast's channel / PAN.
+     */
     fun finishRfConfigBroadcast(mac: String): Boolean {
         val b = rfBroadcasts[mac] ?: return false
+        if (!b.stopping.compareAndSet(false, true)) return false
         b.job?.cancel()
-        endRfBroadcast(mac, b, RF_BCAST_FINISHED)
+        scope.launch { applyRelayRfConfig(mac, b, RF_BCAST_FINISHED) }
         return true
     }
 
-    /** Abort: stops ANNOUNCE and sends RF_CONFIG_CANCEL for this session 3 times, 150 ms apart. */
+    @SuppressLint("MissingPermission")
+    private suspend fun applyRelayRfConfig(mac: String, b: RfBroadcast, successState: Int) {
+        runCatching { b.onUpdate(RF_BCAST_APPLYING_RELAY, b.sessionId, 0L, b.sent, -1) }
+        val s = sessions[mac]
+        if (s == null || !isConnected(mac)) { endRfBroadcast(mac, b, RF_BCAST_FAILED, RF_ERR_NOT_CONNECTED); return }
+        val result = try {
+            rfWriteVerified(mac, s, b.channel, b.panId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(rfFailure(t))
+        }
+        result.fold(
+            onSuccess = {
+                Log.i("Facade", "RF broadcast $mac: relay moved to ch=${b.channel} pan=0x${"%04X".format(b.panId)}")
+                endRfBroadcast(mac, b, successState, -1)
+            },
+            onFailure = { t ->
+                Log.w("Facade", "RF broadcast $mac: relay FF05 failed — ${t.message}")
+                endRfBroadcast(mac, b, RF_BCAST_FAILED, (t as? RfConfigFailure)?.code ?: RF_ERR_OTHER)
+            }
+        )
+    }
+
+    /** Abort: stops ANNOUNCE and sends RF_CONFIG_CANCEL for this session 3 times, 150 ms apart. The relay keeps its channel. */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun cancelRfConfigBroadcast(mac: String): Boolean {
         val b = rfBroadcasts[mac] ?: return false
+        if (!b.stopping.compareAndSet(false, true)) return false
         b.job?.cancel()
         val control = sessions[mac]?.control
         scope.launch {
@@ -1258,18 +1401,41 @@ object Facade {
                     if (i < RF_CANCEL_REPEAT - 1) delay(RF_CANCEL_INTERVAL_MS)
                 }
             }
-            endRfBroadcast(mac, b, RF_BCAST_CANCELLED)
+            endRfBroadcast(mac, b, RF_BCAST_CANCELLED, -1)
         }
         return true
     }
 
-    private fun endRfBroadcast(mac: String, b: RfBroadcast, state: Int) {
+    private fun endRfBroadcast(mac: String, b: RfBroadcast, state: Int, errorCode: Int) {
         if (!b.ended.compareAndSet(false, true)) return
         rfBroadcasts.remove(mac, b)
         sessions[mac]?.gatt?.blockLcsWrites = false
-        Log.i("Facade", "RF broadcast end $mac session=${b.sessionId} state=$state sent=${b.sent}")
-        runCatching { b.onUpdate(state, b.sessionId, 0L, b.sent) }
+        Log.i("Facade", "RF broadcast end $mac session=${b.sessionId} state=$state error=$errorCode sent=${b.sent}")
+        runCatching { b.onUpdate(state, b.sessionId, 0L, b.sent, errorCode) }
     }
+
+    // ============================================================================================
+    // Bond mismatch (§2.9.6)
+    // ============================================================================================
+
+    /** Bond state of each device when its connection was started (to recognize a lost bond). */
+    private val bondedAtConnect = ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * True if a link to [mac] that ended with [gattStatus] looks like a bond mismatch: the phone
+     * was bonded when connecting and the link failed authentication (HCI 0x05 Authentication
+     * Failure / 0x06 PIN or Key Missing), or the phone's bond disappeared meanwhile.
+     */
+    private fun looksLikeBondMismatch(mac: String, gattStatus: Int): Boolean {
+        if (bondedAtConnect[mac] != true) return false
+        return gattStatus == 0x05 || gattStatus == 0x06 ||
+            (gattStatus != 0 && bondState(mac) == android.bluetooth.BluetoothDevice.BOND_NONE)
+    }
+
+    /** Thrown to `connect`'s onFailed when [looksLikeBondMismatch]. Mapped to the public BondMismatchException. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    class BondMismatchFailure(val mac: String, cause: Throwable?) :
+        Exception("Bond mismatch with $mac: remove the device in the phone's Bluetooth settings and connect again", cause)
 
     // ============================================================================================
     // Group Setting (Glowsync group mapping spec v2.0)

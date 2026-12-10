@@ -26,6 +26,7 @@ internal object TypeMappers {
             InternalDisconnectReason.TIMEOUT -> ConnectionState.DisconnectReason.TIMEOUT
             InternalDisconnectReason.OUT_OF_RANGE -> ConnectionState.DisconnectReason.OUT_OF_RANGE
             InternalDisconnectReason.GATT_ERROR -> ConnectionState.DisconnectReason.GATT_ERROR
+            InternalDisconnectReason.BOND_MISMATCH -> ConnectionState.DisconnectReason.BOND_MISMATCH
             InternalDisconnectReason.UNKNOWN -> ConnectionState.DisconnectReason.UNKNOWN
         }
     }

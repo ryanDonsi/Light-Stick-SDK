@@ -114,7 +114,9 @@ data class Device(
                     }
                 }
             },
-            onFailed = MainThreadCallbacks.wrap(onFailed),
+            onFailed = MainThreadCallbacks.wrap { t: Throwable ->
+                onFailed(if (t is Facade.BondMismatchFailure) BondMismatchException(mac, t.cause) else t)
+            },
             // Connecting by MAC without a scan (e.g. auto-connect at app start): let the SDK's
             // name filter use this Device's name when the scan/BT cache has none (since 2.200.3).
             nameHint = name
@@ -782,14 +784,38 @@ data class Device(
     // ============================================================================================
 
     /**
+     * Device kind from the name suffix (§2.8.1): "… RL" relay, "… RP" repeater, "…GL"/"…LS" wand.
+     * Uses this object's [name], or the name the SDK last saw for [mac].
+     * @since 2.300.3
+     */
+    val kind: DeviceKind
+        get() = DeviceKind.fromName(name ?: runCatching { Facade.getCachedDeviceName(mac) }.getOrNull())
+
+    /**
      * True if this device exposes FF05 RF Config (relay, repeater, or a v2.3 wand in BLE mode).
      * @since 2.300.2
      */
     fun isRfConfigSupported(): Boolean = runCatching { Facade.isRfConfigSupported(mac) }.getOrDefault(false)
 
     /**
-     * Reads this device's RF channel / PAN from FF05. FF05 needs a bonded link: the first access
-     * may show the system pairing dialog. Failures are [RfConfigException].
+     * True if FF05 can be written: [isRfConfigSupported] and, for a wand, firmware 2.3.0 or later
+     * (older wands expose FF05 read-only, §2.9). An unknown firmware version is allowed.
+     * @since 2.300.3
+     */
+    fun canWriteRfConfig(): Boolean = isRfConfigSupported() && !isWandBeforeV23()
+
+    private fun isWandBeforeV23(): Boolean {
+        if (kind != DeviceKind.WAND) return false
+        val fw = runCatching { Facade.getInternalDeviceInfo(mac)?.firmwareRevision }.getOrNull()
+        val v = FirmwareVersion.parse(fw) ?: return false
+        return v < FirmwareVersion.PROTOCOL_2_3
+    }
+
+    /**
+     * Reads this device's RF channel / PAN from FF05. FF05 needs a bonded link (§2.9.2): if the
+     * device refuses, the SDK pairs (the system pairing dialog may appear) and retries once.
+     * Failures are [RfConfigException] — [RfConfigError.PAIRING_FAILED] or
+     * [RfConfigError.BOND_MISMATCH] when pairing did not work.
      * @since 2.300.2
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -805,12 +831,17 @@ data class Device(
     /**
      * Writes [config] to FF05 and reads it back; succeeds only when the read-back matches.
      * Relay / repeater apply it at once (their BLE link stays up); a wand stores it and applies it
-     * at its next RF-mode boot. Refused while an RF broadcast runs through this device.
+     * at its next RF-mode boot. Refused while an RF broadcast runs through this device, and on a
+     * wand older than 2.3.0 ([RfConfigError.FIRMWARE_TOO_OLD]). Pairs and retries like [readRfConfig].
      * @since 2.300.2
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun writeRfConfig(config: RfConfig, onResult: (Result<RfConfig>) -> Unit) {
         val cb = MainThreadCallbacks.wrap(onResult)
+        if (isWandBeforeV23()) {
+            cb(Result.failure(RfConfigException(RfConfigError.FIRMWARE_TOO_OLD, "Wand firmware older than 2.3.0: FF05 is read-only")))
+            return
+        }
         try {
             Facade.writeRfConfig(mac, config.channel, config.panId) { r -> cb(r.toRfConfigResult()) }
         } catch (t: Throwable) {
@@ -827,10 +858,14 @@ data class Device(
      * running timeline or effect sequence is stopped (any other payload would release the waiting
      * wands). Keep the app in the foreground: the broadcast is sent by the phone.
      *
-     * End it with [finishRfConfigBroadcast] (then write the relay's FF05) or
-     * [cancelRfConfigBroadcast]; it also ends by itself after [windowMs].
+     * End it with [finishRfConfigBroadcast] or [cancelRfConfigBroadcast]; it also ends by itself
+     * after [windowMs]. On finish / window end the SDK writes [config] to this relay's FF05 and
+     * reads it back ([RfBroadcastStatus.State.APPLYING_RELAY] → FINISHED / TIMED_OUT, or FAILED
+     * with [RfBroadcastStatus.error]); other payloads stay blocked until then. CANCEL is sent only
+     * on [cancelRfConfigBroadcast]. Repeaters are not changed — set them with [writeRfConfig].
      *
-     * @return false if it could not start (not connected, no FF0A, or already broadcasting).
+     * @return false if it could not start (not connected, no FF0A / FF05, a repeater, or already
+     *         broadcasting).
      * @since 2.300.2
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -842,16 +877,41 @@ data class Device(
     ): Boolean {
         val cb = MainThreadCallbacks.wrap(onUpdate)
         return try {
-            Facade.startRfConfigBroadcast(mac, config.channel, config.panId, windowMs, periodMs) { state, session, remaining, sent ->
-                cb(RfBroadcastStatus(RfBroadcastStatus.State.values()[state], session, remaining, sent))
+            Facade.startRfConfigBroadcast(mac, config.channel, config.panId, windowMs, periodMs) { state, session, remaining, sent, err ->
+                cb(RfBroadcastStatus(
+                    state = RfBroadcastStatus.State.values()[state],
+                    sessionId = session,
+                    remainingMs = remaining,
+                    sentCount = sent,
+                    error = if (err >= 0) rfErrorOf(err) else null,
+                    target = config
+                ))
             } != 0
         } catch (_: Throwable) {
             false
         }
     }
 
-    /** Stops the broadcast normally (ANNOUNCE stops; wands release 5 s later). @since 2.300.2 */
+    /**
+     * Ends the broadcast normally: ANNOUNCE stops (no CANCEL — wands that were not pressed release
+     * by themselves 5 s later), then the SDK moves this relay to the broadcast's channel / PAN
+     * (FF05 write + read-back). Progress arrives through the start call's `onUpdate`.
+     * @since 2.300.2
+     */
     fun finishRfConfigBroadcast(): Boolean = runCatching { Facade.finishRfConfigBroadcast(mac) }.getOrDefault(false)
+
+    /**
+     * Sends the reach-check effect after a channel change (§2.7.7 step 8): white blink for 1 s
+     * ([RF_CONFIRM_EFFECT]). Wands that moved with the relay blink; the app should ask the
+     * operator before sending it. Refused while a broadcast is still running.
+     * @since 2.300.3
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun sendRfConfigConfirmEffect(): Boolean {
+        if (isRfConfigBroadcasting()) return false
+        val payload = RF_CONFIRM_EFFECT.copy(effectIndex = rfConfirmEffectIndex.updateAndGet { (it + 1) and 0xFF })
+        return sendEffect(payload)
+    }
 
     /**
      * Aborts the broadcast: sends RF_CONFIG_CANCEL 3 times so waiting wands stop at once without
@@ -1266,6 +1326,16 @@ data class Device(
     }
 }
 
+/**
+ * Reach-check effect after a channel change: white blink (200 ms period) for 1 s, then off.
+ * @since 2.300.3
+ */
+@JvmField
+val RF_CONFIRM_EFFECT: LSEffectPayload =
+    LSEffectPayload.Effects.blink(period = 20, color = Colors.WHITE, duration = 100)
+
+private val rfConfirmEffectIndex = AtomicInteger(kotlin.random.Random.nextInt(256))
+
 /** Default broadcast window (§2.7.3-3). @since 2.300.2 */
 const val RF_BROADCAST_WINDOW_MS: Long = 60_000L
 
@@ -1279,16 +1349,19 @@ private fun Result<Pair<Int, Int>>.toRfConfigResult(): Result<RfConfig> = fold(
         }
     },
     onFailure = { t ->
-        val f = t as? Facade.RfConfigFailure
-        val err = when (f?.code) {
-            Facade.RF_ERR_NOT_SUPPORTED -> RfConfigError.NOT_SUPPORTED
-            Facade.RF_ERR_PAIRING_REQUIRED -> RfConfigError.PAIRING_REQUIRED
-            Facade.RF_ERR_INVALID_VALUE -> RfConfigError.INVALID_VALUE
-            Facade.RF_ERR_VERIFY_MISMATCH -> RfConfigError.VERIFY_MISMATCH
-            Facade.RF_ERR_NOT_CONNECTED -> RfConfigError.NOT_CONNECTED
-            Facade.RF_ERR_BROADCASTING -> RfConfigError.BROADCASTING
-            else -> RfConfigError.OTHER
-        }
+        val err = rfErrorOf((t as? Facade.RfConfigFailure)?.code ?: Facade.RF_ERR_OTHER)
         Result.failure(RfConfigException(err, t.message ?: err.name, t))
     }
 )
+
+private fun rfErrorOf(code: Int): RfConfigError = when (code) {
+    Facade.RF_ERR_NOT_SUPPORTED -> RfConfigError.NOT_SUPPORTED
+    Facade.RF_ERR_PAIRING_REQUIRED -> RfConfigError.PAIRING_REQUIRED
+    Facade.RF_ERR_INVALID_VALUE -> RfConfigError.INVALID_VALUE
+    Facade.RF_ERR_VERIFY_MISMATCH -> RfConfigError.VERIFY_MISMATCH
+    Facade.RF_ERR_NOT_CONNECTED -> RfConfigError.NOT_CONNECTED
+    Facade.RF_ERR_BROADCASTING -> RfConfigError.BROADCASTING
+    Facade.RF_ERR_PAIRING_FAILED -> RfConfigError.PAIRING_FAILED
+    Facade.RF_ERR_BOND_MISMATCH -> RfConfigError.BOND_MISMATCH
+    else -> RfConfigError.OTHER
+}

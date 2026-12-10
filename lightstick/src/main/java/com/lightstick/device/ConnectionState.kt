@@ -43,6 +43,14 @@ sealed class ConnectionState {
         /** GATT error occurred */
         GATT_ERROR,
 
+        /**
+         * The phone is bonded but the device no longer has the bond (e.g. a wand whose bonds were
+         * erased with BTN2 10 s, protocol v2.3 §2.9.6). Tell the user to remove the device in the
+         * phone's Bluetooth settings (or call [Device.unbond]) and connect again.
+         * @since 2.300.3
+         */
+        BOND_MISMATCH,
+
         /** Unknown or unspecified reason */
         UNKNOWN
     }
