@@ -72,10 +72,11 @@ class RfConfigProtocolTest {
         assertEquals(RfBroadcastStatus.State.CANCELLED.ordinal, f.RF_BCAST_CANCELLED)
         assertEquals(RfBroadcastStatus.State.TIMED_OUT.ordinal, f.RF_BCAST_TIMED_OUT)
         assertEquals(RfBroadcastStatus.State.FAILED.ordinal, f.RF_BCAST_FAILED)
-        assertEquals(RfBroadcastStatus.State.APPLYING_RELAY.ordinal, f.RF_BCAST_APPLYING_RELAY)
-        assertFalse(RfBroadcastStatus.State.APPLYING_RELAY.isEnded)
-        assertTrue(RfBroadcastStatus.State.TIMED_OUT.relayApplied)
-        assertFalse(RfBroadcastStatus.State.CANCELLED.relayApplied)
+        assertEquals(5, RfBroadcastStatus.State.values().size)
+        assertFalse(RfBroadcastStatus.State.RUNNING.isEnded)
+        assertTrue(RfBroadcastStatus.State.TIMED_OUT.endedNormally)
+        assertTrue(RfBroadcastStatus.State.FINISHED.endedNormally)
+        assertFalse(RfBroadcastStatus.State.CANCELLED.endedNormally)
     }
 
     @Test fun confirmEffectIsWhiteBlinkOneSecond() {

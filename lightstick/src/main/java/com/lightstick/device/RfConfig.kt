@@ -99,25 +99,23 @@ data class RfBroadcastStatus(
     enum class State {
         RUNNING,
         /**
-         * Operator finished ([Device.finishRfConfigBroadcast]): ANNOUNCE stopped and the relay's
-         * FF05 was written and verified — the relay is on the new channel. Wands that were not
-         * pressed release by themselves 5 s later.
+         * Operator finished ([Device.finishRfConfigBroadcast]): ANNOUNCE stopped. Wands that were
+         * not pressed release by themselves 5 s later. The relay keeps its channel until the app
+         * writes it with [Device.writeRfConfig] (ask the operator first).
          */
         FINISHED,
         /** [Device.cancelRfConfigBroadcast]: CANCEL sent; waiting wands released at once; relay unchanged. */
         CANCELLED,
-        /** The window elapsed; like [FINISHED], the relay's FF05 was written and verified. */
+        /** The window elapsed; like [FINISHED], ANNOUNCE stopped and the relay is unchanged. */
         TIMED_OUT,
-        /** Connection dropped, or the relay FF05 step failed — see [RfBroadcastStatus.error]. */
-        FAILED,
-        /** ANNOUNCE stopped; the SDK is writing the relay's FF05 (may show the pairing dialog). @since 2.300.3 */
-        APPLYING_RELAY;
+        /** The connection dropped during the broadcast — see [RfBroadcastStatus.error]. */
+        FAILED;
 
-        /** True once the broadcast and its relay step are over (other payloads allowed again). */
-        val isEnded: Boolean get() = this != RUNNING && this != APPLYING_RELAY
+        /** True once the broadcast is over (other payloads allowed again). */
+        val isEnded: Boolean get() = this != RUNNING
 
-        /** True if the relay now uses the broadcast's channel / PAN. */
-        val relayApplied: Boolean get() = this == FINISHED || this == TIMED_OUT
+        /** True if it ended normally (finish or window end): offer to move the relay next. */
+        val endedNormally: Boolean get() = this == FINISHED || this == TIMED_OUT
     }
 }
 

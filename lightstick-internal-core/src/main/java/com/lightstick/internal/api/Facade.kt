@@ -1103,14 +1103,12 @@ object Facade {
 
     // Broadcast states. Values are the ordinals of the public RfBroadcastStatus.State.
     const val RF_BCAST_RUNNING = 0
-    /** Operator finished; the relay's FF05 was written and verified. */
+    /** Operator finished: ANNOUNCE stopped. The relay's FF05 is unchanged. */
     const val RF_BCAST_FINISHED = 1
     const val RF_BCAST_CANCELLED = 2
-    /** Window elapsed; the relay's FF05 was written and verified. */
+    /** Window elapsed: ANNOUNCE stopped. The relay's FF05 is unchanged. */
     const val RF_BCAST_TIMED_OUT = 3
     const val RF_BCAST_FAILED = 4
-    /** ANNOUNCE stopped; writing the relay's FF05 (pairing first if needed). */
-    const val RF_BCAST_APPLYING_RELAY = 5
 
     private const val RF_PREFS = "lightstick_sdk"
     private const val RF_PREF_SESSION = "rf_broadcast_session"
@@ -1297,9 +1295,10 @@ object Facade {
      * a new effectIndex every [periodMs], for [windowMs]. Meanwhile every other FF01/FF02/FF03/FF0A
      * write to [mac] is refused and a running timeline / effect sequence is stopped.
      *
-     * The end is handled here (§2.7.7): on [finishRfConfigBroadcast] or when the window elapses
-     * ANNOUNCE stops and the relay's own FF05 is written and verified (APPLYING_RELAY → FINISHED /
-     * TIMED_OUT, or FAILED with an RF_ERR_* code). CANCEL is sent only by [cancelRfConfigBroadcast].
+     * Ending (§2.7.7): [finishRfConfigBroadcast] or the end of the window only stops ANNOUNCE
+     * (FINISHED / TIMED_OUT; wands release by themselves 5 s later) and unblocks other writes.
+     * The relay's own FF05 is NOT changed here: the app asks the operator and then calls
+     * [writeRfConfig] (and optionally sends a confirm Effect). CANCEL is sent only by [cancelRfConfigBroadcast].
      * Returns the sessionId, or 0 if it could not start.
      */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -1336,7 +1335,7 @@ object Facade {
             while (!b.stopping.get()) {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
                 if (elapsed >= windowMs) {
-                    if (b.stopping.compareAndSet(false, true)) applyRelayRfConfig(mac, b, RF_BCAST_TIMED_OUT)
+                    if (b.stopping.compareAndSet(false, true)) endRfBroadcast(mac, b, RF_BCAST_TIMED_OUT, -1)
                     return@launch
                 }
                 if (!isConnected(mac)) {
@@ -1352,39 +1351,15 @@ object Facade {
     }
 
     /**
-     * Normal end (§2.7.7 step 4-6): stops ANNOUNCE (no CANCEL — wands release by themselves 5 s
-     * later), then writes and verifies the relay's FF05 with the broadcast's channel / PAN.
+     * Normal end (§2.7.7 step 4): stops ANNOUNCE (no CANCEL — wands release by themselves 5 s
+     * later) and unblocks other writes. The relay keeps its channel until the app writes FF05.
      */
     fun finishRfConfigBroadcast(mac: String): Boolean {
         val b = rfBroadcasts[mac] ?: return false
         if (!b.stopping.compareAndSet(false, true)) return false
         b.job?.cancel()
-        scope.launch { applyRelayRfConfig(mac, b, RF_BCAST_FINISHED) }
+        endRfBroadcast(mac, b, RF_BCAST_FINISHED, -1)
         return true
-    }
-
-    @SuppressLint("MissingPermission")
-    private suspend fun applyRelayRfConfig(mac: String, b: RfBroadcast, successState: Int) {
-        runCatching { b.onUpdate(RF_BCAST_APPLYING_RELAY, b.sessionId, 0L, b.sent, -1) }
-        val s = sessions[mac]
-        if (s == null || !isConnected(mac)) { endRfBroadcast(mac, b, RF_BCAST_FAILED, RF_ERR_NOT_CONNECTED); return }
-        val result = try {
-            rfWriteVerified(mac, s, b.channel, b.panId)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Result.failure(rfFailure(t))
-        }
-        result.fold(
-            onSuccess = {
-                Log.i("Facade", "RF broadcast $mac: relay moved to ch=${b.channel} pan=0x${"%04X".format(b.panId)}")
-                endRfBroadcast(mac, b, successState, -1)
-            },
-            onFailure = { t ->
-                Log.w("Facade", "RF broadcast $mac: relay FF05 failed — ${t.message}")
-                endRfBroadcast(mac, b, RF_BCAST_FAILED, (t as? RfConfigFailure)?.code ?: RF_ERR_OTHER)
-            }
-        )
     }
 
     /** Abort: stops ANNOUNCE and sends RF_CONFIG_CANCEL for this session 3 times, 150 ms apart. The relay keeps its channel. */

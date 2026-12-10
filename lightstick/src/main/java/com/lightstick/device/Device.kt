@@ -859,9 +859,9 @@ data class Device(
      * wands). Keep the app in the foreground: the broadcast is sent by the phone.
      *
      * End it with [finishRfConfigBroadcast] or [cancelRfConfigBroadcast]; it also ends by itself
-     * after [windowMs]. On finish / window end the SDK writes [config] to this relay's FF05 and
-     * reads it back ([RfBroadcastStatus.State.APPLYING_RELAY] → FINISHED / TIMED_OUT, or FAILED
-     * with [RfBroadcastStatus.error]); other payloads stay blocked until then. CANCEL is sent only
+     * after [windowMs] (TIMED_OUT). Either way only ANNOUNCE stops: the relay keeps its channel.
+     * The app then asks the operator whether to continue (§2.7.7 steps 6-8) and, if so, moves
+     * this relay with [writeRfConfig] and sends [sendRfConfigConfirmEffect]. CANCEL is sent only
      * on [cancelRfConfigBroadcast]. Repeaters are not changed — set them with [writeRfConfig].
      *
      * @return false if it could not start (not connected, no FF0A / FF05, a repeater, or already
@@ -894,8 +894,8 @@ data class Device(
 
     /**
      * Ends the broadcast normally: ANNOUNCE stops (no CANCEL — wands that were not pressed release
-     * by themselves 5 s later), then the SDK moves this relay to the broadcast's channel / PAN
-     * (FF05 write + read-back). Progress arrives through the start call's `onUpdate`.
+     * by themselves 5 s later) and other payloads are allowed again. The relay is not changed:
+     * call [writeRfConfig] after the operator agrees. The end arrives through `onUpdate`.
      * @since 2.300.2
      */
     fun finishRfConfigBroadcast(): Boolean = runCatching { Facade.finishRfConfigBroadcast(mac) }.getOrDefault(false)
