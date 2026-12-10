@@ -33,17 +33,35 @@ internal class ControlManager(private val gattClient: GattClient) {
     fun isControlSupported(): Boolean =
         gattClient.hasCharacteristic(UuidConstants.LCS_SERVICE, UuidConstants.LCS_CONTROL)
 
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun send(cmdIndex: Int, groupMask: Long): Boolean =
+        sendFrame { ei -> ControlFrame.build(cmdIndex, groupMask, ei) }
+
+    /** RF_CONFIG_ANNOUNCE (v2.3 §2.7.2). Passes the RF-broadcast write block. */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun sendRfAnnounce(channel: Int, panId: Int, sessionId: Int): Boolean =
+        sendFrame(bypassLcsBlock = true) { ei -> ControlFrame.announce(channel, panId, sessionId, ei) }
+
+    /** RF_CONFIG_CANCEL (v2.3 §2.7.2). Passes the RF-broadcast write block. */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun sendRfCancel(sessionId: Int): Boolean =
+        sendFrame(bypassLcsBlock = true) { ei -> ControlFrame.cancel(sessionId, ei) }
+
     @Synchronized
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    fun send(cmdIndex: Int, groupMask: Long): Boolean {
-        effectIndex = ControlFrame.nextEffectIndex(effectIndex)
-        val frame = ControlFrame.build(cmdIndex, groupMask, effectIndex)
-        Log.d { "[ControlManager] FF0A TX cmdIndex=$cmdIndex groupMask=0x${"%08X".format(groupMask)} effectIndex=$effectIndex raw : ${frame.toHex()}" }
-        return gattClient.writeCharacteristic(
+    private fun sendFrame(bypassLcsBlock: Boolean = false, build: (effectIndex: Int) -> ByteArray): Boolean {
+        val next = ControlFrame.nextEffectIndex(effectIndex)
+        val frame = build(next)
+        val ok = gattClient.writeCharacteristic(
             serviceUuid = UuidConstants.LCS_SERVICE,
             charUuid = UuidConstants.LCS_CONTROL,
             data = frame,
-            writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+            bypassLcsBlock = bypassLcsBlock
         )
+        // Only a frame that was actually queued consumes an index (a blocked one does not).
+        if (ok) effectIndex = next
+        Log.d { "[ControlManager] FF0A TX ok=$ok cmdIndex=${frame[5].toInt() and 0xFF} effectIndex=$next raw : ${frame.toHex()}" }
+        return ok
     }
 }

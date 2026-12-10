@@ -51,6 +51,13 @@ internal object UuidConstants {
      */
     val LCS_CONTROL: UUID = UUID.fromString("0001ff0a-0000-1000-8000-00805f9800c4")
 
+    /**
+     * FF05 RF Config under LCS (v2.3 §2.9): Read / Write With Response, 3 bytes
+     * [channel][pan_lo][pan_hi]. Needs an encrypted (bonded) link. Same UUID as [MAC_CHAR], but
+     * a different service — always look it up under [LCS_SERVICE].
+     */
+    val LCS_RF_CONFIG: UUID = UUID.fromString("0001ff05-0000-1000-8000-00805f9800c4")
+
     // ===== Generic Access Profile (Standard) =====================================
     /** Generic Access Profile (GAP) service. Device Name (0x2A00) lives here, not in DIS. */
     val GAP_SERVICE: UUID = UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")

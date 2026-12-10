@@ -1068,6 +1068,210 @@ object Facade {
     }
 
     // ============================================================================================
+    // RF channel / PAN (v2.3 §2.7 broadcast, §2.9 FF05)
+    // ============================================================================================
+
+    const val RF_ERR_OTHER = 0
+    const val RF_ERR_NOT_SUPPORTED = 1
+    const val RF_ERR_PAIRING_REQUIRED = 2
+    const val RF_ERR_INVALID_VALUE = 3
+    const val RF_ERR_VERIFY_MISMATCH = 4
+    const val RF_ERR_NOT_CONNECTED = 5
+    const val RF_ERR_BROADCASTING = 6
+
+    /** Failure of an FF05 read / write. [code] is one of the RF_ERR_* constants. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    class RfConfigFailure(val code: Int, message: String, cause: Throwable? = null) : Exception(message, cause)
+
+    const val RF_BCAST_RUNNING = 0
+    const val RF_BCAST_FINISHED = 1
+    const val RF_BCAST_CANCELLED = 2
+    const val RF_BCAST_TIMED_OUT = 3
+    const val RF_BCAST_FAILED = 4
+
+    private const val RF_PREFS = "lightstick_sdk"
+    private const val RF_PREF_SESSION = "rf_broadcast_session"
+    private const val RF_CANCEL_REPEAT = 3
+    private const val RF_CANCEL_INTERVAL_MS = 150L
+
+    private class RfBroadcast(
+        val sessionId: Int,
+        val onUpdate: (state: Int, sessionId: Int, remainingMs: Long, sentCount: Int) -> Unit
+    ) {
+        @Volatile var job: kotlinx.coroutines.Job? = null
+        @Volatile var sent: Int = 0
+        val ended = java.util.concurrent.atomic.AtomicBoolean(false)
+    }
+
+    private val rfBroadcasts = ConcurrentHashMap<String, RfBroadcast>()
+
+    /** True if [mac] exposes FF05 RF Config under LCS (relay, repeater, wand ≥ 2.3.0 in BLE mode). */
+    fun isRfConfigSupported(mac: String): Boolean =
+        sessions[mac]?.gatt?.hasCharacteristic(UuidConstants.LCS_SERVICE, UuidConstants.LCS_RF_CONFIG) == true
+
+    /** True while an RF_CONFIG_ANNOUNCE broadcast runs through [mac]. */
+    fun isRfConfigBroadcasting(mac: String): Boolean = rfBroadcasts.containsKey(mac)
+
+    private fun rfFailure(t: Throwable): RfConfigFailure = when {
+        t is RfConfigFailure -> t
+        t is GattStatusException && t.status in RF_PAIRING_STATUSES ->
+            RfConfigFailure(RF_ERR_PAIRING_REQUIRED, "Pairing (bonding) required for FF05: status ${t.status}", t)
+        t is GattStatusException && t.status in RF_INVALID_STATUSES ->
+            RfConfigFailure(RF_ERR_INVALID_VALUE, "Device rejected the value: status ${t.status}", t)
+        else -> RfConfigFailure(RF_ERR_OTHER, t.message ?: t.javaClass.simpleName, t)
+    }
+
+    // ATT 0x05 Insufficient Authentication, 0x0F Insufficient Encryption, Android 0x89 GATT_AUTH_FAIL
+    private val RF_PAIRING_STATUSES = setOf(0x05, 0x0F, 0x89)
+    // ATT 0x0D Invalid Attribute Value Length, 0x13 Value Not Allowed
+    private val RF_INVALID_STATUSES = setOf(0x0D, 0x13)
+
+    /** Reads FF05 → (channel, panId). Failures are [RfConfigFailure]. */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun readRfConfig(mac: String, onResult: (Result<Pair<Int, Int>>) -> Unit) {
+        requireInit()
+        val s = sessions[mac]
+        if (s == null || !isConnected(mac)) {
+            onResult(Result.failure(RfConfigFailure(RF_ERR_NOT_CONNECTED, "Not connected: $mac"))); return
+        }
+        if (!isRfConfigSupported(mac)) {
+            onResult(Result.failure(RfConfigFailure(RF_ERR_NOT_SUPPORTED, "FF05 RF Config not found on $mac"))); return
+        }
+        s.gatt.readCharacteristic(UuidConstants.LCS_SERVICE, UuidConstants.LCS_RF_CONFIG) { r ->
+            onResult(r.fold(
+                onSuccess = { bytes ->
+                    RfConfigCodec.decode(bytes)?.let { Result.success(it) }
+                        ?: Result.failure(RfConfigFailure(RF_ERR_OTHER, "Unexpected FF05 length ${bytes.size}"))
+                },
+                onFailure = { Result.failure(rfFailure(it)) }
+            ))
+        }
+    }
+
+    /**
+     * Writes FF05 (Write With Response), then reads it back — the read-back is the success test
+     * (§2.9.2). Result is the value read back. Refused while a broadcast runs through [mac].
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun writeRfConfig(mac: String, channel: Int, panId: Int, onResult: (Result<Pair<Int, Int>>) -> Unit) {
+        requireInit()
+        if (!RfConfigCodec.isValid(channel, panId)) {
+            onResult(Result.failure(RfConfigFailure(RF_ERR_INVALID_VALUE, "channel 11..26, panId 0..0xFFFE"))); return
+        }
+        val s = sessions[mac]
+        if (s == null || !isConnected(mac)) {
+            onResult(Result.failure(RfConfigFailure(RF_ERR_NOT_CONNECTED, "Not connected: $mac"))); return
+        }
+        if (!isRfConfigSupported(mac)) {
+            onResult(Result.failure(RfConfigFailure(RF_ERR_NOT_SUPPORTED, "FF05 RF Config not found on $mac"))); return
+        }
+        if (isRfConfigBroadcasting(mac)) {
+            onResult(Result.failure(RfConfigFailure(RF_ERR_BROADCASTING, "Finish the RF broadcast first"))); return
+        }
+        val value = RfConfigCodec.encode(channel, panId)
+        Log.i("Facade", "FF05 write $mac ch=$channel pan=0x${"%04X".format(panId)}")
+        s.gatt.writeCharacteristicAndWait(
+            UuidConstants.LCS_SERVICE, UuidConstants.LCS_RF_CONFIG, value,
+            android.bluetooth.BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        ) { w ->
+            w.onFailure { onResult(Result.failure(rfFailure(it))); return@writeCharacteristicAndWait }
+            readRfConfig(mac) { r ->
+                onResult(r.fold(
+                    onSuccess = { got ->
+                        if (got == (channel to panId)) Result.success(got)
+                        else Result.failure(RfConfigFailure(RF_ERR_VERIFY_MISMATCH,
+                            "Read back ch=${got.first} pan=0x${"%04X".format(got.second)} differs from written value"))
+                    },
+                    onFailure = { Result.failure(it) }
+                ))
+            }
+        }
+    }
+
+    /**
+     * Starts an RF_CONFIG_ANNOUNCE broadcast through relay [mac] (v2.3 §2.7.3): one sessionId,
+     * a new effectIndex every [periodMs], for [windowMs]. Meanwhile every other FF01/FF02/FF03/FF0A
+     * write to [mac] is refused and a running timeline / effect sequence is stopped.
+     * [onUpdate] gets RUNNING after each announce and one final FINISHED / CANCELLED / TIMED_OUT /
+     * FAILED. Returns the sessionId, or 0 if it could not start.
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun startRfConfigBroadcast(
+        mac: String,
+        channel: Int,
+        panId: Int,
+        windowMs: Long,
+        periodMs: Long,
+        onUpdate: (state: Int, sessionId: Int, remainingMs: Long, sentCount: Int) -> Unit
+    ): Int {
+        requireInit()
+        require(windowMs > 0 && periodMs > 0) { "windowMs and periodMs must be > 0" }
+        RfConfigCodec.requireValid(channel, panId)
+        val s = sessions[mac] ?: return 0
+        if (!isConnected(mac) || !s.control.isControlSupported() || rfBroadcasts.containsKey(mac)) return 0
+
+        val prefs = appContext.getSharedPreferences(RF_PREFS, Context.MODE_PRIVATE)
+        val sessionId = ControlFrame.nextSessionId(prefs.getInt(RF_PREF_SESSION, 0).takeIf { it in 1..255 })
+        prefs.edit().putInt(RF_PREF_SESSION, sessionId).apply()
+
+        val b = RfBroadcast(sessionId, onUpdate)
+        rfBroadcasts[mac] = b
+        // Stop anything that would release the waiting wands, then block further payloads.
+        runCatching { s.led.stopTimeline() }
+        runCatching { s.led.stop() }
+        runCatching { s.group.cancelBurst() }
+        s.gatt.blockLcsWrites = true
+        Log.i("Facade", "RF broadcast start $mac ch=$channel pan=0x${"%04X".format(panId)} session=$sessionId window=${windowMs}ms")
+
+        b.job = scope.launch {
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                if (elapsed >= windowMs) { endRfBroadcast(mac, b, RF_BCAST_TIMED_OUT); return@launch }
+                if (!isConnected(mac)) { endRfBroadcast(mac, b, RF_BCAST_FAILED); return@launch }
+                if (s.control.sendRfAnnounce(channel, panId, sessionId)) b.sent++
+                if (!b.ended.get()) runCatching { onUpdate(RF_BCAST_RUNNING, sessionId, windowMs - elapsed, b.sent) }
+                delay(periodMs)
+            }
+        }
+        return sessionId
+    }
+
+    /** Normal end (§2.7.3-5): stops sending ANNOUNCE. Wands release by themselves 5 s later. */
+    fun finishRfConfigBroadcast(mac: String): Boolean {
+        val b = rfBroadcasts[mac] ?: return false
+        b.job?.cancel()
+        endRfBroadcast(mac, b, RF_BCAST_FINISHED)
+        return true
+    }
+
+    /** Abort: stops ANNOUNCE and sends RF_CONFIG_CANCEL for this session 3 times, 150 ms apart. */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun cancelRfConfigBroadcast(mac: String): Boolean {
+        val b = rfBroadcasts[mac] ?: return false
+        b.job?.cancel()
+        val control = sessions[mac]?.control
+        scope.launch {
+            if (control != null && isConnected(mac)) {
+                repeat(RF_CANCEL_REPEAT) { i ->
+                    runCatching { control.sendRfCancel(b.sessionId) }
+                    if (i < RF_CANCEL_REPEAT - 1) delay(RF_CANCEL_INTERVAL_MS)
+                }
+            }
+            endRfBroadcast(mac, b, RF_BCAST_CANCELLED)
+        }
+        return true
+    }
+
+    private fun endRfBroadcast(mac: String, b: RfBroadcast, state: Int) {
+        if (!b.ended.compareAndSet(false, true)) return
+        rfBroadcasts.remove(mac, b)
+        sessions[mac]?.gatt?.blockLcsWrites = false
+        Log.i("Facade", "RF broadcast end $mac session=${b.sessionId} state=$state sent=${b.sent}")
+        runCatching { b.onUpdate(state, b.sessionId, 0L, b.sent) }
+    }
+
+    // ============================================================================================
     // Group Setting (Glowsync group mapping spec v2.0)
     // ============================================================================================
 

@@ -452,7 +452,7 @@ Android                                              응원봉
 
 ## 5. 부록: 공통 규약
 
-- **Write Type**: FF01/FF02/OTA PDU는 `Write Without Response`, FF03(게임 명령), FF09(Broadcasting), FF0A(Control)는 `Write With Response(Default)`, DIS/BAS/MAC/FF05/FF06은 `Read`.
+- **Write Type**: FF01/FF02/OTA PDU는 `Write Without Response`, FF03(게임 명령), FF09(Broadcasting), FF0A(Control)는 `Write With Response(Default)`, DIS/BAS/MAC/FF06은 `Read`. LCS FF05(RF Config, v2.3)는 Read / Write With Response, 3바이트 `[channel][pan_lo][pan_hi]`(PAN 리틀 엔디언, 2026-12-10 결정), 본딩 필요.
 - **CCCD 값**: Notify 활성화 `01 00`, 비활성화 `00 00` (Indication은 `02 00`, 본 서비스들에서는 미사용).
 - **Little-Endian**: 모든 멀티바이트 정수 필드(u16/u32)는 LE.
 - **msgType의 위상**: FF02/FF03/FF04/FF0A 모든 캐릭터리스틱이 offset 0에 `msgType`을 두는 동일한 설계 원칙을 따르되, FF02는 레이아웃 A(EFFECT/GROUP_SETUP 공용), FF03/FF04는 레이아웃 B(GAME_MODE 전용), FF0A는 레이아웃 C(CONTROL 전용)를 사용한다 — A와 C는 groupMask(offset 1-4)를, B와 C는 cmdIndex 이름을 공유한다(§2.7.2).

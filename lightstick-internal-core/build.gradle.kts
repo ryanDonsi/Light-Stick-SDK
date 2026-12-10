@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.lightstick"
-version = "2.300.1"
+version = "2.300.2"
 
 android {
     namespace = "com.lightstick.internal"

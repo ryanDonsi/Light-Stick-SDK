@@ -777,6 +777,92 @@ data class Device(
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun systemOff(groupMask: Long = Group.ALL_SINGLE): Boolean = sendControl(ControlCmd.SYSTEM_OFF, groupMask)
 
+    // ============================================================================================
+    // RF channel / PAN (protocol v2.3 §2.7, §2.9)
+    // ============================================================================================
+
+    /**
+     * True if this device exposes FF05 RF Config (relay, repeater, or a v2.3 wand in BLE mode).
+     * @since 2.300.2
+     */
+    fun isRfConfigSupported(): Boolean = runCatching { Facade.isRfConfigSupported(mac) }.getOrDefault(false)
+
+    /**
+     * Reads this device's RF channel / PAN from FF05. FF05 needs a bonded link: the first access
+     * may show the system pairing dialog. Failures are [RfConfigException].
+     * @since 2.300.2
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun readRfConfig(onResult: (Result<RfConfig>) -> Unit) {
+        val cb = MainThreadCallbacks.wrap(onResult)
+        try {
+            Facade.readRfConfig(mac) { r -> cb(r.toRfConfigResult()) }
+        } catch (t: Throwable) {
+            cb(Result.failure(RfConfigException(RfConfigError.OTHER, t.message ?: "readRfConfig failed", t)))
+        }
+    }
+
+    /**
+     * Writes [config] to FF05 and reads it back; succeeds only when the read-back matches.
+     * Relay / repeater apply it at once (their BLE link stays up); a wand stores it and applies it
+     * at its next RF-mode boot. Refused while an RF broadcast runs through this device.
+     * @since 2.300.2
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun writeRfConfig(config: RfConfig, onResult: (Result<RfConfig>) -> Unit) {
+        val cb = MainThreadCallbacks.wrap(onResult)
+        try {
+            Facade.writeRfConfig(mac, config.channel, config.panId) { r -> cb(r.toRfConfigResult()) }
+        } catch (t: Throwable) {
+            cb(Result.failure(RfConfigException(RfConfigError.OTHER, t.message ?: "writeRfConfig failed", t)))
+        }
+    }
+
+    /**
+     * Starts the RF_CONFIG_ANNOUNCE broadcast (FF0A cmdIndex 6) through this **relay**: wands on
+     * the relay's current channel blink and move to [config] when their button is pressed
+     * (§2.7). The SDK resends every [periodMs] with one sessionId and a new effectIndex each time.
+     *
+     * While it runs, every other payload / control / game write to this device is refused and a
+     * running timeline or effect sequence is stopped (any other payload would release the waiting
+     * wands). Keep the app in the foreground: the broadcast is sent by the phone.
+     *
+     * End it with [finishRfConfigBroadcast] (then write the relay's FF05) or
+     * [cancelRfConfigBroadcast]; it also ends by itself after [windowMs].
+     *
+     * @return false if it could not start (not connected, no FF0A, or already broadcasting).
+     * @since 2.300.2
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun startRfConfigBroadcast(
+        config: RfConfig,
+        windowMs: Long = RF_BROADCAST_WINDOW_MS,
+        periodMs: Long = RF_BROADCAST_PERIOD_MS,
+        onUpdate: (RfBroadcastStatus) -> Unit
+    ): Boolean {
+        val cb = MainThreadCallbacks.wrap(onUpdate)
+        return try {
+            Facade.startRfConfigBroadcast(mac, config.channel, config.panId, windowMs, periodMs) { state, session, remaining, sent ->
+                cb(RfBroadcastStatus(RfBroadcastStatus.State.values()[state], session, remaining, sent))
+            } != 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Stops the broadcast normally (ANNOUNCE stops; wands release 5 s later). @since 2.300.2 */
+    fun finishRfConfigBroadcast(): Boolean = runCatching { Facade.finishRfConfigBroadcast(mac) }.getOrDefault(false)
+
+    /**
+     * Aborts the broadcast: sends RF_CONFIG_CANCEL 3 times so waiting wands stop at once without
+     * moving. @since 2.300.2
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    fun cancelRfConfigBroadcast(): Boolean = runCatching { Facade.cancelRfConfigBroadcast(mac) }.getOrDefault(false)
+
+    /** True while an RF broadcast runs through this device. @since 2.300.2 */
+    fun isRfConfigBroadcasting(): Boolean = runCatching { Facade.isRfConfigBroadcasting(mac) }.getOrDefault(false)
+
     // ------------------------------------------------------------------------
     // GATT command queue diagnostics
     // ------------------------------------------------------------------------
@@ -1179,3 +1265,30 @@ data class Device(
         }
     }
 }
+
+/** Default broadcast window (§2.7.3-3). @since 2.300.2 */
+const val RF_BROADCAST_WINDOW_MS: Long = 60_000L
+
+/** Default ANNOUNCE resend period (§2.7.3-3). @since 2.300.2 */
+const val RF_BROADCAST_PERIOD_MS: Long = 500L
+
+private fun Result<Pair<Int, Int>>.toRfConfigResult(): Result<RfConfig> = fold(
+    onSuccess = { (ch, pan) ->
+        runCatching { RfConfig(ch, pan) }.recoverCatching {
+            throw RfConfigException(RfConfigError.OTHER, "Device reported an invalid value: ch=$ch pan=$pan")
+        }
+    },
+    onFailure = { t ->
+        val f = t as? Facade.RfConfigFailure
+        val err = when (f?.code) {
+            Facade.RF_ERR_NOT_SUPPORTED -> RfConfigError.NOT_SUPPORTED
+            Facade.RF_ERR_PAIRING_REQUIRED -> RfConfigError.PAIRING_REQUIRED
+            Facade.RF_ERR_INVALID_VALUE -> RfConfigError.INVALID_VALUE
+            Facade.RF_ERR_VERIFY_MISMATCH -> RfConfigError.VERIFY_MISMATCH
+            Facade.RF_ERR_NOT_CONNECTED -> RfConfigError.NOT_CONNECTED
+            Facade.RF_ERR_BROADCASTING -> RfConfigError.BROADCASTING
+            else -> RfConfigError.OTHER
+        }
+        Result.failure(RfConfigException(err, t.message ?: err.name, t))
+    }
+)

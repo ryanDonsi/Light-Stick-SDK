@@ -1,4 +1,4 @@
-# Light-Stick SDK API 레퍼런스 (v2.300.1)
+# Light-Stick SDK API 레퍼런스 (v2.300.2)
 
 `com.lightstick` 패키지(모듈: `lightstick`, `lightstick-internal-core`, 배포 아티팩트: `lightstick-sdk`)가 제공하는
 **공개(public) Kotlin API**를 모두 정리한 문서. 순수 BLE 와이어 프로토콜은 [`BLE_PROTOCOL.md`](./BLE_PROTOCOL.md)를 참고.
@@ -573,6 +573,27 @@ data class OtaResult(val ok: Boolean, val message: String? = null)  // OtaManage
 - 공연 중 업데이트 금지, 화면 꺼짐·백그라운드 전환 방지(포그라운드 서비스 등)는 앱이 맡는다(§4.9.7).
 
 ---
+
+## 8-1. RF 채널 / PAN (v2.3 §2.7, §2.9, @since 2.300.2)
+
+- `RfConfig(channel, panId = 0x0011)` — 채널 11~26, PAN 0x0000~0xFFFE(0xFFFF 금지). 앱은 PAN을 기본값으로 고정한다. `RECOMMENDED_CHANNELS` = 15, 20, 25, 26.
+- **FF05 바이트 순서: `[channel][pan_lo][pan_hi]` (PAN 리틀 엔디언)** — 2026-12-10 결정으로 ANNOUNCE 페이로드와 같다. r8 문서의 `[pan_hi][pan_lo]` 표기는 갱신 대상이다. 예: 채널 25 / PAN 0x0011 → `19 11 00`.
+
+| API | 설명 |
+|---|---|
+| `Device.isRfConfigSupported()` | LCS 아래 FF05가 있는가 (중계기·리피터, v2.3 응원봉 BLE 모드) |
+| `Device.readRfConfig { Result<RfConfig> }` | FF05 읽기. **본딩 필요** — 첫 접근 때 시스템 페어링 창이 뜰 수 있다 |
+| `Device.writeRfConfig(config) { Result<RfConfig> }` | FF05 쓰기(Write With Response) 후 다시 읽어 같을 때만 성공. 중계기·리피터는 즉시 적용(BLE 연결 유지), 응원봉은 다음 RF 모드 부팅 때 적용. 방송 중에는 `BROADCASTING`으로 거부 |
+| `Device.startRfConfigBroadcast(config, windowMs = 60000, periodMs = 500) { RfBroadcastStatus }` | **중계기**에 FF0A cmdIndex 6(RF_CONFIG_ANNOUNCE)을 500ms마다 보낸다. sessionId는 방송마다 하나(앱 저장값 +1, 255 다음 1, 없으면 무작위), effectIndex는 프레임마다 +1. **방송 동안 이 기기로 가는 FF01/FF02/FF03/FF0A 전송은 모두 거부**되고, 재생 중인 타임라인·이펙트는 멈춘다 |
+| `Device.finishRfConfigBroadcast()` | 정상 종료: ANNOUNCE 중지(응원봉은 5초 뒤 스스로 대기 해제). 이어서 중계기 `writeRfConfig` |
+| `Device.cancelRfConfigBroadcast()` | 중단: RF_CONFIG_CANCEL(cmdIndex 7)을 150ms 간격 3회 → 대기 중인 응원봉이 바로 원래대로 |
+| `Device.isRfConfigBroadcasting()` | 방송 중인가 |
+
+`RfBroadcastStatus.State`: RUNNING(전송마다) → FINISHED / CANCELLED / TIMED_OUT(창 종료) / FAILED(연결 끊김) 중 하나로 끝난다.
+
+`RfConfigException.error`: NOT_CONNECTED, NOT_SUPPORTED, **PAIRING_REQUIRED**(ATT 0x05/0x0F/0x89 — 페어링 실패 시 "휴대폰 블루투스 설정에서 기기 삭제 후 다시 연결" 안내, §2.9.6), INVALID_VALUE(0x0D/0x13), VERIFY_MISMATCH, BROADCASTING, OTHER.
+
+권장 순서(§2.7.3-5): 방송 시작 → 운영자가 응원봉 버튼을 눌러 확정 → `finishRfConfigBroadcast()` → 중계기 `writeRfConfig` → 리피터는 따로 FF05 변경(안내) → Effect 한 번으로 도달 확인.
 
 ## 9. 버전
 
